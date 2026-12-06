@@ -18,11 +18,29 @@ use risc0_core::field::{Elem, Field};
 
 use crate::{
     core::{
-        digest::Digest,
-        hash::{Rng, RngFactory},
+        digest::{Digest, DIGEST_WORDS},
+        hash::{
+            sha::{Impl, Sha256},
+            Rng, RngFactory,
+        },
     },
     verify::VerificationError,
 };
+
+/// Draws the seed a proof-of-work nonce is ground against.
+pub(crate) fn pow_seed<F: Field>(rng: &mut dyn Rng<F>) -> [u32; DIGEST_WORDS] {
+    core::array::from_fn(|_| rng.random_elem().to_u32_words()[0])
+}
+
+/// Whether SHA-256(seed ‖ nonce) starts with `bits` zero bits.
+pub(crate) fn pow_ok(seed: &[u32; DIGEST_WORDS], nonce: u32, bits: usize) -> bool {
+    let mut input = [0; DIGEST_WORDS + 1];
+    input[..DIGEST_WORDS].copy_from_slice(seed);
+    input[DIGEST_WORDS] = nonce;
+    let digest = Impl::hash_words(&input);
+    let head = u32::from_be_bytes(digest.as_bytes()[..4].try_into().unwrap());
+    head.leading_zeros() as usize >= bits
+}
 
 pub struct ReadIOP<'a, F: Field> {
     proof: &'a [u32],
@@ -78,6 +96,25 @@ impl<'a, F: Field> ReadIOP<'a, F> {
 
     pub fn commit(&mut self, digest: &Digest) {
         self.rng.mix(digest);
+    }
+
+    /// Read the prover's proof-of-work nonce, check it, and commit it.
+    pub fn verify_pow(&mut self, bits: usize) -> Result<(), VerificationError> {
+        if bits == 0 {
+            return Ok(());
+        }
+        let seed = pow_seed(self.rng.as_mut());
+        let &[lo, hi] = self.read_u32s(2)? else {
+            unreachable!("read_u32s returned the wrong number of words");
+        };
+        if lo >> 16 != 0 || hi >> 16 != 0 {
+            return Err(VerificationError::ReceiptFormatError);
+        }
+        if !pow_ok(&seed, lo | hi << 16, bits) {
+            return Err(VerificationError::ProofOfWorkInsufficient);
+        }
+        self.commit(&Digest::new([lo, hi, 0, 0, 0, 0, 0, 0]));
+        Ok(())
     }
 
     /// Checks that the entire data of the IOP has been read.

@@ -16,9 +16,12 @@ use alloc::vec::Vec;
 
 use risc0_core::field::{Elem, Field};
 
-use crate::core::{
-    digest::Digest,
-    hash::{Rng, RngFactory},
+use crate::{
+    core::{
+        digest::Digest,
+        hash::{Rng, RngFactory},
+    },
+    verify::{pow_ok, pow_seed},
 };
 
 pub struct WriteIOP<F: Field> {
@@ -57,6 +60,21 @@ impl<F: Field> WriteIOP<F> {
     /// earlier or a Merkle root).
     pub fn commit(&mut self, message: &Digest) {
         self.rng.mix(message);
+    }
+
+    /// Find a proof-of-work nonce with `bits` leading zero bits, write it,
+    /// and commit it.
+    pub fn grind(&mut self, bits: usize) {
+        if bits == 0 {
+            return;
+        }
+        let seed = pow_seed(self.rng.as_mut());
+        let nonce = (0..=u32::MAX)
+            .find(|&nonce| pow_ok(&seed, nonce, bits))
+            .expect("no proof-of-work nonce found");
+        let (lo, hi) = (nonce & 0xffff, nonce >> 16);
+        self.write_u32_slice(&[lo, hi]);
+        self.commit(&Digest::new([lo, hi, 0, 0, 0, 0, 0, 0]));
     }
 
     /// Get a cryptographically uniform u32

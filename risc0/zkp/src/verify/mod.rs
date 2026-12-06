@@ -28,6 +28,8 @@ use core::{
 
 pub(crate) use merkle::MerkleTreeVerifier;
 pub use read_iop::ReadIOP;
+#[cfg(feature = "prove")]
+pub(crate) use read_iop::{pow_ok, pow_seed};
 use risc0_core::field::{Elem, ExtElem, Field, RootsOfUnity};
 
 use crate::{
@@ -88,6 +90,7 @@ pub enum VerificationError {
     UnresolvedAssumption {
         digest: Digest,
     },
+    ProofOfWorkInsufficient,
 }
 
 impl fmt::Debug for VerificationError {
@@ -131,6 +134,9 @@ impl fmt::Display for VerificationError {
             }
             VerificationError::UnresolvedAssumption { digest } => {
                 write!(f, "receipt contains an unresolved assumption: {digest}")
+            }
+            VerificationError::ProofOfWorkInsufficient => {
+                write!(f, "proof-of-work nonce has too few leading zero bits")
             }
         }
     }
