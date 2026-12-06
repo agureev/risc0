@@ -318,14 +318,7 @@ impl<'a, F: Field> Verifier<'a, F> {
         self.iop().verify_pow(GRIND_DEEP_BITS)?;
         // Get a pseudorandom DEEP query point
         // See DEEP-ALI protocol from DEEP-FRI paper for details on DEEP query.
-        cfg_if::cfg_if! {
-            if #[cfg(feature = "circuit_debug")] {
-                let z_slice = self.iop().read_field_elem_slice(F::ExtElem::EXT_SIZE);
-                let z = F::ExtElem::from_subelems(z_slice.iter().cloned());
-            } else {
-                let z = self.iop().random_ext_elem();
-            }
-        }
+        let z = self.iop().random_ext_elem();
 
         // NOTE: There is one ROU for each po2. If not, this will panic.
         trace_if_enabled!("Z = {z:?}");
