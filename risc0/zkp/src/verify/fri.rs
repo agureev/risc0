@@ -25,7 +25,8 @@ use crate::{
         ntt::{bit_reverse, interpolate_ntt},
     },
     verify::{merkle::MerkleTreeVerifier, read_iop::ReadIOP, VerificationError},
-    FRI_FOLD, FRI_FOLD_PO2, FRI_MIN_DEGREE, INV_RATE, QUERIES,
+    FRI_FOLD, FRI_FOLD_PO2, FRI_MIN_DEGREE, GRIND_FRI_FOLD_BITS, GRIND_QUERY_BITS, INV_RATE,
+    QUERIES,
 };
 
 /// VerifyRoundInfo contains the data against which the queries for a particular
@@ -44,15 +45,17 @@ impl<'a, F: Field> VerifyRoundInfo<'a, F> {
         in_domain: usize,
     ) -> Result<Self, VerificationError> {
         let domain = in_domain / FRI_FOLD;
+        let merkle = MerkleTreeVerifier::new(
+            iop,
+            hashfn,
+            domain,
+            FRI_FOLD * F::ExtElem::EXT_SIZE,
+            QUERIES,
+        )?;
+        iop.verify_pow(GRIND_FRI_FOLD_BITS)?;
         Ok(VerifyRoundInfo {
             domain,
-            merkle: MerkleTreeVerifier::new(
-                iop,
-                hashfn,
-                domain,
-                FRI_FOLD * F::ExtElem::EXT_SIZE,
-                QUERIES,
-            )?,
+            merkle,
             mix: iop.random_ext_elem(),
         })
     }
@@ -133,6 +136,7 @@ where
             .read_field_elem_slice(F::ExtElem::EXT_SIZE * degree)?;
         let final_digest = hashfn.hash_elem_slice(final_coeffs);
         self.iop().commit(&final_digest);
+        self.iop().verify_pow(GRIND_QUERY_BITS)?;
         // Get the generator for the final polynomial evaluations
         let gen = <F::Elem as RootsOfUnity>::ROU_FWD[log2_ceil(domain)];
         // Do queries

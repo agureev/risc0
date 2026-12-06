@@ -39,7 +39,8 @@ use crate::{
     },
     core::{digest::Digest, hash::HashSuite, log2_ceil},
     taps::TapSet,
-    INV_RATE, MAX_CYCLES_PO2, QUERIES,
+    GRIND_DEEP_BITS, GRIND_FRI_MIX_BITS, GRIND_LOOKUP_BITS, GRIND_POLY_MIX_BITS, INV_RATE,
+    MAX_CYCLES_PO2, QUERIES,
 };
 
 // If true, enable tracing of verifier internals.
@@ -297,6 +298,7 @@ impl<'a, F: Field> Verifier<'a, F> {
             }
         }
 
+        self.iop().verify_pow(GRIND_POLY_MIX_BITS)?;
         // Get a pseudorandom value with which to mix the constraint polynomials.
         // See DEEP-ALI protocol from DEEP-FRI paper for details on constraint mixing.
         let poly_mix = self.iop().random_ext_elem();
@@ -313,6 +315,7 @@ impl<'a, F: Field> Verifier<'a, F> {
         )?;
         trace_if_enabled!("Check merkle root: {}", check_merkle.root());
 
+        self.iop().verify_pow(GRIND_DEEP_BITS)?;
         // Get a pseudorandom DEEP query point
         // See DEEP-ALI protocol from DEEP-FRI paper for details on DEEP query.
         cfg_if::cfg_if! {
@@ -389,6 +392,7 @@ impl<'a, F: Field> Verifier<'a, F> {
             return Err(VerificationError::InvalidProof);
         }
 
+        self.iop().verify_pow(GRIND_FRI_MIX_BITS)?;
         // Set the mix value, pseudorandom value used for FRI batching
         let mix = self.iop().random_ext_elem();
         trace_if_enabled!("FRI mix = {mix:?}");
@@ -537,6 +541,7 @@ where
     // accesses sorted by location used by PLONK.
     verifier.verify_group(REGISTER_GROUP_DATA)?;
 
+    verifier.iop().verify_pow(GRIND_LOOKUP_BITS)?;
     // Fill in accum mix
     let mix = verifier.read_rng(C::MIX_SIZE);
 

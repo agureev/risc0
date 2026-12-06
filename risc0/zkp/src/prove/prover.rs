@@ -22,7 +22,7 @@ use crate::{
     hal::{Buffer, CircuitHal, Hal},
     prove::{fri::fri_prove, poly_group::PolyGroup, write_iop::WriteIOP},
     taps::TapSet,
-    INV_RATE,
+    GRIND_DEEP_BITS, GRIND_FRI_MIX_BITS, GRIND_POLY_MIX_BITS, INV_RATE,
 };
 
 /// Object to generate a zero-knowledge proof of the execution of some circuit.
@@ -114,6 +114,7 @@ impl<'a, H: Hal> Prover<'a, H> {
     {
         scope!("finalize");
 
+        self.iop.grind(GRIND_POLY_MIX_BITS);
         // Set the poly mix value, which is used for constraint compression in the
         // DEEP-ALI protocol.
         let poly_mix = self.iop.random_ext_elem();
@@ -179,6 +180,7 @@ impl<'a, H: Hal> Prover<'a, H> {
         check_group.merkle.commit(&mut self.iop);
         tracing::debug!("checkGroup: {}", check_group.merkle.root());
 
+        self.iop.grind(GRIND_DEEP_BITS);
         // Now pick a value for Z, which is used as the DEEP-ALI query point.
         cfg_if::cfg_if! {
             if #[cfg(feature = "circuit_debug")] {
@@ -269,6 +271,7 @@ impl<'a, H: Hal> Prover<'a, H> {
             // Set the mix value, which is used for FRI batching.
         });
 
+        self.iop.grind(GRIND_FRI_MIX_BITS);
         let mix = self.iop.random_ext_elem();
         tracing::debug!("Mix = {mix:?}");
 

@@ -117,7 +117,7 @@ impl fmt::Display for ProtocolInfo {
 ///
 /// NOTE: This string should be bumped with every change to the proof system, as defined by a
 /// change to checks applied by the verifier.
-pub const PROOF_SYSTEM_INFO: ProtocolInfo = ProtocolInfo(*b"RISC0_STARK:v1__");
+pub const PROOF_SYSTEM_INFO: ProtocolInfo = ProtocolInfo(*b"RISC0_STARK:lez1");
 
 pub trait CircuitInfo {
     const CIRCUIT_INFO: ProtocolInfo;

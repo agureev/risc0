@@ -39,6 +39,18 @@ pub const MAX_CYCLES: usize = 1 << MAX_CYCLES_PO2; // 16M
 
 /// 50 FRI queries is sufficient to achieve our security target of 97 bits (conjectured security)
 pub const QUERIES: usize = 50;
+/// Proof-of-work bits ground before the lookup mix is drawn.
+pub const GRIND_LOOKUP_BITS: usize = 9;
+/// Proof-of-work bits ground before the constraint mix is drawn.
+pub const GRIND_POLY_MIX_BITS: usize = 0;
+/// Proof-of-work bits ground before the DEEP query point is drawn.
+pub const GRIND_DEEP_BITS: usize = 4;
+/// Proof-of-work bits ground before the FRI batching mix is drawn.
+pub const GRIND_FRI_MIX_BITS: usize = 11;
+/// Proof-of-work bits ground before each FRI fold mix is drawn.
+pub const GRIND_FRI_FOLD_BITS: usize = 2;
+/// Proof-of-work bits ground before the FRI query positions are drawn.
+pub const GRIND_QUERY_BITS: usize = 20;
 pub const ZK_CYCLES: usize = 1024; // TODO: Ideally we'd compute ZK_CYCLES programmatically
 pub const MIN_PO2: usize = core::log2_ceil(1 + ZK_CYCLES);
 

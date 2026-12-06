@@ -21,7 +21,7 @@ use crate::{
     core::log2_ceil,
     hal::{Buffer, Hal},
     prove::{merkle::MerkleTreeProver, write_iop::WriteIOP},
-    FRI_FOLD, FRI_MIN_DEGREE, INV_RATE, QUERIES,
+    FRI_FOLD, FRI_MIN_DEGREE, GRIND_FRI_FOLD_BITS, GRIND_QUERY_BITS, INV_RATE, QUERIES,
 };
 
 struct ProveRoundInfo<H: Hal> {
@@ -60,6 +60,7 @@ impl<H: Hal> ProveRoundInfo<H> {
         );
         // Send the merkle tree (as a commitment) to the virtual IOP verifier
         merkle.commit(iop);
+        iop.grind(GRIND_FRI_FOLD_BITS);
         // Retrieve from the IOP verifier a random value to mix the polynomial slices.
         let fold_mix = iop.random_ext_elem();
         // Create a buffer to hold the mixture of slices.
@@ -111,6 +112,7 @@ pub fn fri_prove<H: Hal, F>(
         let digest = hal.get_hash_suite().hashfn.hash_elem_slice(view);
         iop.commit(&digest);
     });
+    iop.grind(GRIND_QUERY_BITS);
     // Do queries
     debug!("Doing Queries");
     for _ in 0..QUERIES {

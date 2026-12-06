@@ -35,6 +35,7 @@ use risc0_zkp::{
         Elem as _,
     },
     hal::{Buffer, CircuitHal, Hal},
+    GRIND_LOOKUP_BITS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -209,6 +210,7 @@ where
                 prover.commit_group(REGISTER_GROUP_CTRL, &witgen.ctrl);
                 prover.commit_group(REGISTER_GROUP_DATA, &witgen.data);
 
+                prover.iop().grind(GRIND_LOOKUP_BITS);
                 // Make the mixing values
                 let mix: [BabyBearElem; CircuitImpl::MIX_SIZE] =
                     std::array::from_fn(|_| prover.iop().random_elem());
