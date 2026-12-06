@@ -92,3 +92,75 @@ impl<F: Field> WriteIOP<F> {
         self.rng.random_ext_elem()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use risc0_core::field::baby_bear::{BabyBear, BabyBearExtElem};
+
+    use super::WriteIOP;
+    use crate::{
+        core::hash::{poseidon2::Poseidon2HashSuite, HashSuite},
+        verify::{pow_ok, pow_seed, ReadIOP, VerificationError},
+    };
+
+    const BITS: usize = 8;
+
+    fn nonces(suite: &HashSuite<BabyBear>, valid: bool) -> impl Iterator<Item = [u32; 2]> {
+        let seed = pow_seed(suite.rng.new_rng().as_mut());
+        (0..)
+            .filter(move |&nonce| pow_ok(&seed, nonce, BITS) == valid)
+            .map(|nonce| [nonce & 0xffff, nonce >> 16])
+    }
+
+    fn challenge_after(
+        suite: &HashSuite<BabyBear>,
+        seal: [u32; 2],
+    ) -> Result<BabyBearExtElem, VerificationError> {
+        let mut iop = ReadIOP::new(&seal, suite.rng.as_ref());
+        iop.verify_pow(BITS)?;
+        Ok(iop.random_ext_elem())
+    }
+
+    #[test]
+    fn grind_matches_verify_pow() {
+        let suite = Poseidon2HashSuite::new_suite();
+        let mut writer = WriteIOP::new(suite.rng.as_ref());
+        writer.grind(BITS);
+        let challenge = writer.random_ext_elem();
+
+        let mut reader = ReadIOP::new(&writer.proof, suite.rng.as_ref());
+        reader.verify_pow(BITS).unwrap();
+        assert_eq!(reader.random_ext_elem(), challenge);
+        reader.verify_complete().unwrap();
+    }
+
+    #[test]
+    fn under_ground_nonce_rejected() {
+        let suite = Poseidon2HashSuite::new_suite();
+        let seal = nonces(&suite, false).next().unwrap();
+        assert_eq!(
+            challenge_after(&suite, seal),
+            Err(VerificationError::ProofOfWorkInsufficient)
+        );
+    }
+
+    #[test]
+    fn unreduced_nonce_half_rejected() {
+        let suite = Poseidon2HashSuite::new_suite();
+        assert_eq!(
+            challenge_after(&suite, [1 << 16, 0]),
+            Err(VerificationError::ReceiptFormatError)
+        );
+    }
+
+    #[test]
+    fn nonce_is_absorbed_before_the_challenge() {
+        let suite = Poseidon2HashSuite::new_suite();
+        let mut valid = nonces(&suite, true);
+        let (a, b) = (valid.next().unwrap(), valid.next().unwrap());
+        assert_ne!(
+            challenge_after(&suite, a).unwrap(),
+            challenge_after(&suite, b).unwrap()
+        );
+    }
+}
