@@ -37,8 +37,9 @@ pub const MIN_CYCLES: usize = 1 << MIN_CYCLES_PO2; // 8K
 pub const MAX_CYCLES_PO2: usize = 24;
 pub const MAX_CYCLES: usize = 1 << MAX_CYCLES_PO2; // 16M
 
-/// 50 FRI queries is sufficient to achieve our security target of 97 bits (conjectured security)
-pub const QUERIES: usize = 50;
+/// 118 FRI queries and GRIND_QUERY_BITS of grinding are sized for a target of 100 bits of
+/// proven soundness in the unique-decoding regime.
+pub const QUERIES: usize = 118;
 /// Proof-of-work bits ground before the lookup mix is drawn.
 pub const GRIND_LOOKUP_BITS: usize = 9;
 /// Proof-of-work bits ground before the constraint mix is drawn.
