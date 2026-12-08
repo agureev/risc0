@@ -1338,6 +1338,25 @@ fn keccak_update2() {
 }
 
 #[test_log::test]
+fn keccak_batch_po2() {
+    let env = ExecutorEnv::builder()
+        .write(&MultiTestSpec::KeccakUnion(1))
+        .unwrap()
+        .keccak_max_po2(15)
+        .unwrap()
+        .build()
+        .unwrap();
+    let session = execute_elf(env, MULTI_TEST_ELF).unwrap();
+    assert_eq!(session.exit_code, ExitCode::Halted(0));
+    let batches: Vec<_> = session
+        .pending_keccaks
+        .iter()
+        .map(|request| (request.input.len(), request.po2))
+        .collect();
+    assert_eq!(batches, [vec![(163, 15); 8], vec![(6, 14)]].concat());
+}
+
+#[test_log::test]
 fn sha_single_keccak() {
     multi_test(MultiTestSpec::ShaSingleKeccak);
 }
