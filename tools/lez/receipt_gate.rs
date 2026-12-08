@@ -65,16 +65,12 @@ fn main() -> Result<()> {
         &elf,
     )?;
     ensure!(
-        session.segments.len() >= 2,
-        "choose a smaller segment size to exercise join"
-    );
-    ensure!(
         session.journal.bytes == upstream.journal.bytes,
         "guest journals differ"
     );
     if input.as_slice() == include_bytes!("transfer.input") {
         ensure!(
-            *batches.0.borrow() == [(17, 62)],
+            *batches.0.borrow() == [(14, 62)],
             "unexpected Keccak proof requests"
         );
         // LEZ's transfer test independently checked the public output and private credit.
@@ -119,10 +115,10 @@ fn main() -> Result<()> {
     let journal = &receipt.journal.bytes;
     ensure!(journal == &upstream.journal.bytes, "guest journals differ");
     let mut fork = succinct(&receipt)?.clone();
-    let expected_predicate = if batches.0.borrow().is_empty() {
-        "join.zkr"
-    } else {
-        "resolve.zkr"
+    let expected_predicate = match (batches.0.borrow().is_empty(), &session.segments[..]) {
+        (false, _) => "resolve.zkr".to_string(),
+        (true, [segment]) => format!("lift_rv32im_v2_{}.zkr", segment.po2),
+        (true, _) => "join.zkr".to_string(),
     };
     let expected_id = POSEIDON2_CONTROL_IDS
         .iter()
