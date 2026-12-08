@@ -14,52 +14,16 @@
 
 use std::{fmt::Write as _, fs::File, io::Read as _, path::Path};
 
-use liblzma::write::XzEncoder;
+use liblzma::{
+    stream::{Check, Filters, LzmaOptions, Stream},
+    write::XzEncoder,
+};
 
 const XZ_COMPRESS_LEVEL: u32 = 3;
 
 const TAR_XZ_PATH: &str = "src/zkrs.tar.xz";
 
 fn main() {
-    check_lfs_pointer();
-    check_zkr_size();
-    build_zkr_table();
-}
-
-/// The crates.io upload limit is 10mb. Give ourselves 20k of overhead for other files cargo adds.
-const UPLOAD_LIMIT: u64 = (10 * 1024 * 1024) - 20 * 1024;
-
-const SOURCE_FILES: [&str; 3] = ["build.rs", "src/lib.rs", "Cargo.toml"];
-
-fn source_files_size() -> u64 {
-    SOURCE_FILES
-        .into_iter()
-        .map(|f| std::fs::File::open(f).unwrap().metadata().unwrap().len())
-        .sum()
-}
-
-/// A checkout without git-lfs (including a cargo git dependency) holds a
-/// pointer file in place of the tarball.
-fn check_lfs_pointer() {
-    let mut prefix = [0u8; 32];
-    let len = File::open(TAR_XZ_PATH).unwrap().read(&mut prefix).unwrap();
-    if prefix[..len].starts_with(b"version https://git-lfs") {
-        panic!(
-            "{TAR_XZ_PATH} is a git-lfs pointer, not the tarball. \
-             Run `git lfs pull`, or depend on this crate from crates.io."
-        );
-    }
-}
-
-fn check_zkr_size() {
-    let total_bytes = std::fs::metadata(TAR_XZ_PATH).unwrap().len() + source_files_size();
-
-    if total_bytes > UPLOAD_LIMIT {
-        panic!("ZKRs are too big for uploading to crates.io ({total_bytes} > {UPLOAD_LIMIT})");
-    }
-}
-
-fn build_zkr_table() {
     let mut tar = tar::Archive::new(liblzma::read::XzDecoder::new_parallel(
         std::fs::File::open(TAR_XZ_PATH).unwrap(),
     ));
@@ -96,9 +60,15 @@ fn build_zkr_table() {
             entry.read_to_end(&mut entry_data).unwrap();
 
             scope.spawn(move || {
-                let mut encoder = XzEncoder::new(
+                // A recursion instruction is a row of 23 u32s. Consecutive
+                // instructions often repeat the value in the same column.
+                let mut filters = Filters::new();
+                filters.delta_properties(&[23 * 4 - 1]).unwrap();
+                filters.lzma2(&LzmaOptions::new_preset(XZ_COMPRESS_LEVEL).unwrap());
+                let stream = Stream::new_stream_encoder(&filters, Check::Crc64).unwrap();
+                let mut encoder = XzEncoder::new_stream(
                     File::create(out_dir.join(format!("{str_name}.xz"))).unwrap(),
-                    XZ_COMPRESS_LEVEL,
+                    stream,
                 );
                 std::io::copy(&mut &entry_data[..], &mut encoder).unwrap();
                 encoder.finish().unwrap();

@@ -195,7 +195,7 @@ mod tests {
     fn segment_receipt_verifier_parameters_is_stable() {
         assert_eq!(
             SegmentReceiptVerifierParameters::default().digest(),
-            digest!("82a577e4f396729254dab9bec78380025a6b87a454405d09052df25f6f319b22")
+            digest!("a3019fd38747944a9b36710832ac926436a2330d455ae4c72bfe601f8e270a8e")
         );
     }
 }

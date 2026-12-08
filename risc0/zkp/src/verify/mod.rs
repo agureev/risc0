@@ -27,9 +27,11 @@ use core::{
 };
 
 pub(crate) use merkle::MerkleTreeVerifier;
-pub use read_iop::ReadIOP;
+#[cfg(all(feature = "prove", test))]
+pub(crate) use read_iop::pow_ok;
 #[cfg(feature = "prove")]
-pub(crate) use read_iop::{pow_ok, pow_seed};
+pub(crate) use read_iop::pow_seed;
+pub use read_iop::ReadIOP;
 use risc0_core::field::{Elem, ExtElem, Field, RootsOfUnity};
 
 use crate::{

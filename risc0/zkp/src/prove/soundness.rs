@@ -16,6 +16,10 @@
 //! RISC Zero zkVM. Soundness for STARK protocols can be analyzed under a
 //! number of different cryptographic assumptions.
 //!
+//! The estimates in this module describe upstream parameter models. For the
+//! fork transcript and its conditional work-factor ledger, see
+//! `risc0/zkp/src/docs/lez-security.md` and the accompanying Python calculator.
+//!
 //! 1. Conjectured soundness using the Toy Problem Conjecture from ethSTARK
 //! 2. Conjectured soundness using Conjecture 8.4 from [Proximity Gaps] and
 //!    Conjecture 2.3 from [DEEP-FRI]

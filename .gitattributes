@@ -1,5 +1,5 @@
 *.id binary
 *.iid binary
 *.zip -text
-zkrs.tar.xz filter=lfs diff=lfs merge=lfs -text
+zkrs.tar.xz binary -filter
 groth16_proof/groth16/stark_verify.circom filter=lfs diff=lfs merge=lfs -text

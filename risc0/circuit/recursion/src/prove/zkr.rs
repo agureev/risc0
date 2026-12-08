@@ -47,8 +47,7 @@ fn sorted_names() -> Vec<(ZkrSection, &'static str)> {
     names
 }
 
-/// The zkrs are split across two crates to stay under the crates.io size
-/// limit: the lifts in one, everything else (join, resolve, etc.) in the other.
+/// Lifts and control predicates are packaged separately.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ZkrSection {
     Lift,
@@ -104,8 +103,8 @@ mod tests {
 
     #[test]
     fn get_zkr_from_each_section() {
-        get_zkr("lift_rv32im_v2_14.zkr", 18).unwrap();
-        get_zkr("test_recursion_circuit.zkr", 18).unwrap();
-        assert!(get_zkr("missing.zkr", 18).is_err());
+        get_zkr("lift_rv32im_v2_14.zkr", crate::RECURSION_PO2).unwrap();
+        get_zkr("test_recursion_circuit.zkr", crate::RECURSION_PO2).unwrap();
+        assert!(get_zkr("missing.zkr", crate::RECURSION_PO2).is_err());
     }
 }

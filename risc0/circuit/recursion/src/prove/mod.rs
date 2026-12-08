@@ -24,7 +24,7 @@ pub mod zkr;
 
 use std::{collections::VecDeque, fmt::Debug, rc::Rc};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use cfg_if::cfg_if;
 use risc0_core::scope;
 use risc0_zkp::{
@@ -54,6 +54,14 @@ pub use self::program::Program;
 // messing up bootstrap dependencies.
 /// Size of the code group in the taps of the recursion circuit.
 const RECURSION_CODE_SIZE: usize = 23;
+
+pub(super) fn blinding_rows(po2: usize) -> usize {
+    if po2 >= crate::RECURSION_PO2 {
+        crate::RECURSION_ZK_CYCLES
+    } else {
+        risc0_zkp::ZK_CYCLES
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -246,7 +254,9 @@ where
 
         let mut preflight = Preflight::new(input);
         for (cycle, row) in program.code_by_row().enumerate() {
-            preflight.step(cycle, row)?
+            preflight.step(cycle, row).with_context(|| {
+                format!("recursion instruction {cycle} of {}", program.code_rows())
+            })?;
         }
 
         Ok(preflight)

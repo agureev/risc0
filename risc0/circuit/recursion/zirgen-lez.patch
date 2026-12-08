@@ -1,0 +1,547 @@
+diff --git a/zirgen/Dialect/Zll/IR/Ops.cpp b/zirgen/Dialect/Zll/IR/Ops.cpp
+index 32084a3..8b2e6c9 100644
+--- a/zirgen/Dialect/Zll/IR/Ops.cpp
++++ b/zirgen/Dialect/Zll/IR/Ops.cpp
+@@ -543,8 +543,11 @@ LogicalResult FromDigestOp::evaluate(Interpreter& interp,
+ LogicalResult HashFoldOp::evaluate(Interpreter& interp,
+                                    llvm::ArrayRef<zirgen::Zll::InterpVal*> outs,
+                                    EvalAdaptor& adaptor) {
+-  outs[0]->setDigest(
+-      interp.getHashSuite().hashPair(adaptor.getLhs()->getDigest(), adaptor.getRhs()->getDigest()));
++  auto lhs = adaptor.getLhs()->getDigest();
++  auto rhs = adaptor.getRhs()->getDigest();
++  auto kind = cast<DigestType>(getOut().getType()).getKind();
++  outs[0]->setDigest(kind == DigestKind::Sha256 ? shaHashPair(lhs, rhs)
++                                                : interp.getHashSuite().hashPair(lhs, rhs));
+   return success();
+ }
+ 
+diff --git a/zirgen/circuit/keccak/BUILD.bazel b/zirgen/circuit/keccak/BUILD.bazel
+index 3849f62..e42a07c 100644
+--- a/zirgen/circuit/keccak/BUILD.bazel
++++ b/zirgen/circuit/keccak/BUILD.bazel
+@@ -75,15 +75,34 @@ build_circuit(
+ 
+ ZKRS = [("keccak_lift_" + str(po2)) for po2 in range(14, 19)]
+ 
+-build_circuit(
+-    name = "predicates",
++cc_binary(
++    name = "predicates_gen",
+     srcs = ["predicates.cpp"],
+-    outs = [fn for zkr in ZKRS for fn in [
+-        zkr + ".zkr",
+-    ]],
+-    data = ["@zirgen//zirgen/circuit/keccak:validity.ir"],
+-    extra_args = ["--keccak-ir=$(location :validity.ir)"],
+-    deps = ["//zirgen/circuit/predicates:lib"],
++    deps = [
++        "//zirgen/circuit/predicates:lib",
++        "//zirgen/compiler/codegen",
++        "//zirgen/compiler/edsl",
++    ],
++)
++
++[
++    build_circuit(
++        name = "gen_keccak_lift_" + str(po2),
++        bin = ":predicates_gen",
++        outs = ["keccak_lift_" + str(po2) + ".zkr"],
++        data = [":validity.ir"],
++        extra_args = [
++            "--keccak-ir=$(location :validity.ir)",
++            "--lift-po2=" + str(po2),
++            "--emit-zkr-debug=false",
++        ],
++    )
++    for po2 in range(14, 19)
++]
++
++filegroup(
++    name = "predicates",
++    srcs = [zkr + ".zkr" for zkr in ZKRS],
+ )
+ 
+ filegroup(
+diff --git a/zirgen/circuit/keccak/predicates.cpp b/zirgen/circuit/keccak/predicates.cpp
+index 2e05364..2cb87b9 100644
+--- a/zirgen/circuit/keccak/predicates.cpp
++++ b/zirgen/circuit/keccak/predicates.cpp
+@@ -23,10 +23,14 @@ using namespace zirgen::predicates;
+ 
+ namespace cl = llvm::cl;
+ 
++static cl::opt<unsigned> liftPo2("lift-po2", cl::desc("Emit one Keccak lift height"));
++
+ template <typename Func>
+ void addZirgenLift(Module& module, const std::string name, const std::string path, Func func) {
+   auto circuit = getInterfaceZirgen(module.getModule().getContext(), path);
+   for (size_t po2 = 14; po2 < 19; ++po2) {
++    if (liftPo2 && po2 != liftPo2)
++      continue;
+     size_t totalCycles = 1 << po2;
+     module.addFunc<3>(name + "_" + std::to_string(po2),
+                       {gbuf(recursion::kOutSize), ioparg(), ioparg()},
+diff --git a/zirgen/circuit/predicates/BUILD.bazel b/zirgen/circuit/predicates/BUILD.bazel
+index 73fe6a0..209d30b 100644
+--- a/zirgen/circuit/predicates/BUILD.bazel
++++ b/zirgen/circuit/predicates/BUILD.bazel
+@@ -41,16 +41,36 @@ ZKRS = [
+     "union",
+ ]
+ 
+-build_circuit(
+-    name = "gen_predicates",
++cc_binary(
++    name = "gen_predicates_gen",
+     srcs = ["gen_predicates.cpp"],
+-    outs = [fn for zkr in ZKRS for fn in [
+-        zkr + ".zkr",
+-        zkr + ".zkr.dbg",
+-    ]],
+-    data = ["//zirgen/circuit/rv32im/v2/dsl:validity.ir"],
+-    extra_args = ["--rv32im-v2-ir=$(location //zirgen/circuit/rv32im/v2/dsl:validity.ir)"],
+-    deps = [":lib"],
++    deps = [
++        ":lib",
++        "//zirgen/compiler/codegen",
++        "//zirgen/compiler/edsl",
++    ],
++)
++
++# Each verifier is large. Build one MLIR module per output so peak memory is
++# independent of the number of supported segment heights.
++[
++    build_circuit(
++        name = "gen_" + zkr,
++        bin = ":gen_predicates_gen",
++        outs = [zkr + ".zkr"],
++        data = ["//zirgen/circuit/rv32im/v2/dsl:validity.ir"],
++        extra_args = [
++            "--predicate=" + zkr,
++            "--emit-zkr-debug=false",
++            "--rv32im-v2-ir=$(location //zirgen/circuit/rv32im/v2/dsl:validity.ir)",
++        ],
++    )
++    for zkr in ZKRS
++]
++
++filegroup(
++    name = "gen_predicates",
++    srcs = [zkr + ".zkr" for zkr in ZKRS],
+ )
+ 
+ pkg_zip(
+diff --git a/zirgen/circuit/predicates/gen_predicates.cpp b/zirgen/circuit/predicates/gen_predicates.cpp
+index 541bad2..352063b 100644
+--- a/zirgen/circuit/predicates/gen_predicates.cpp
++++ b/zirgen/circuit/predicates/gen_predicates.cpp
+@@ -26,6 +26,11 @@ using namespace zirgen::predicates;
+ using Zll::DigestKind;
+ namespace cl = llvm::cl;
+ 
++static cl::opt<std::string> predicate("predicate", cl::desc("Emit a single named predicate"));
++static bool selected(const std::string& name) {
++  return predicate.empty() || name == predicate.getValue();
++}
++
+ VerifyInfo
+ verifyAndValidate(DigestVal root, ReadIopVal seal, size_t po2, const CircuitInterface& circuit) {
+   auto info = zirgen::verify::verify(seal, po2, circuit);
+@@ -91,6 +96,8 @@ template <typename T> static void writeOutObj(Buffer out, T outData) {
+ void addRv32imV2Lift(Module& module, const std::string name, const std::string& irPath) {
+   auto circuit = getInterfaceZirgen(module.getModule().getContext(), irPath);
+   for (size_t po2 = 14; po2 < 25; ++po2) {
++    if (!selected(name + "_" + std::to_string(po2)))
++      continue;
+     module.addFunc<3>(name + "_" + std::to_string(po2),
+                       {gbuf(recursion::kOutSize), ioparg(), ioparg()},
+                       [&](Buffer out, ReadIopVal rootIop, ReadIopVal seal) {
+@@ -107,6 +114,8 @@ void addRv32imV2Lift(Module& module, const std::string name, const std::string&
+ void addRv32imV2LiftPovw(Module& module, const std::string name, const std::string& irPath) {
+   auto circuit = getInterfaceZirgen(module.getModule().getContext(), irPath);
+   for (size_t po2 = 14; po2 < 25; ++po2) {
++    if (!selected(name + "_" + std::to_string(po2)))
++      continue;
+     module.addFunc<3>(name + "_" + std::to_string(po2),
+                       {gbuf(recursion::kOutSize), ioparg(), ioparg()},
+                       [&](Buffer out, ReadIopVal rootIop, ReadIopVal seal) {
+@@ -123,6 +132,8 @@ void addRv32imV2LiftPovw(Module& module, const std::string name, const std::stri
+ 
+ template <typename Claim, typename Func>
+ void addJoin(Module& module, const std::string& name, Func func) {
++  if (!selected(name))
++    return;
+   module.addFunc<4>(name,
+                     {gbuf(recursion::kOutSize), ioparg(), ioparg(), ioparg()},
+                     [&](Buffer out, ReadIopVal rootIop, ReadIopVal in1, ReadIopVal in2) {
+@@ -138,6 +149,8 @@ void addJoin(Module& module, const std::string& name, Func func) {
+ 
+ template <typename Claim, typename Func>
+ void addResolve(Module& module, const std::string& name, Func func) {
++  if (!selected(name))
++    return;
+   module.addFunc<6>(name,
+                     {gbuf(recursion::kOutSize), ioparg(), ioparg(), ioparg(), ioparg(), ioparg()},
+                     [&](Buffer out,
+@@ -166,6 +179,8 @@ void addResolve(Module& module, const std::string& name, Func func) {
+ 
+ template <typename Claim, typename Func>
+ void addUnary(Module& module, const std::string& name, Func func) {
++  if (!selected(name))
++    return;
+   module.addFunc<3>(name,
+                     {gbuf(recursion::kOutSize), ioparg(), ioparg()},
+                     [&](Buffer out, ReadIopVal rootIop, ReadIopVal in) {
+@@ -179,6 +194,8 @@ void addUnary(Module& module, const std::string& name, Func func) {
+ }
+ 
+ template <typename Func> void addUnion(Module& module, const std::string& name, Func func) {
++  if (!selected(name))
++    return;
+   module.addFunc<4>(name,
+                     {gbuf(recursion::kOutSize), ioparg(), ioparg(), ioparg()},
+                     [&](Buffer out, ReadIopVal rootIop, ReadIopVal leftIop, ReadIopVal rightIop) {
+@@ -208,18 +225,20 @@ int main(int argc, char* argv[]) {
+   llvm::cl::ParseCommandLineOptions(argc, argv, "gen_predicates edsl");
+ 
+   Module module;
+-  module.addFunc<2>("test_recursion_circuit",
+-                    {gbuf(recursion::kOutSize), ioparg()},
+-                    [&](Buffer out, ReadIopVal iop) {
+-                      auto hashes = iop.readDigests(2);
++  if (selected("test_recursion_circuit")) {
++    module.addFunc<2>("test_recursion_circuit",
++                      {gbuf(recursion::kOutSize), ioparg()},
++                      [&](Buffer out, ReadIopVal iop) {
++                        auto hashes = iop.readDigests(2);
+ 
+-                      auto folded = fold(hashes[0], hashes[1]);
+-                      auto claim = taggedStruct("risc0.TestRecursionCircuit", {folded}, {});
++                        auto folded = fold(hashes[0], hashes[1]);
++                        auto claim = taggedStruct("risc0.TestRecursionCircuit", {folded}, {});
+ 
+-                      // Test folding together the two input digests.
+-                      out.setDigest(0, hashes[0], "root");
+-                      out.setDigest(1, claim, "claim");
+-                    });
++                        // Test folding together the two input digests.
++                        out.setDigest(0, hashes[0], "root");
++                        out.setDigest(1, claim, "claim");
++                      });
++  }
+ 
+   addRv32imV2Lift(module, "lift_rv32im_v2", rv32imV2IR.getValue());
+   addRv32imV2LiftPovw(module, "lift_rv32im_v2_povw", rv32imV2IR.getValue());
+diff --git a/zirgen/circuit/predicates/golden_hashes.txt b/zirgen/circuit/predicates/golden_hashes.txt
+index a73d9e8..21c685e 100644
+--- a/zirgen/circuit/predicates/golden_hashes.txt
++++ b/zirgen/circuit/predicates/golden_hashes.txt
+@@ -1,32 +1,32 @@
+-8fb7d6c921439fd80f7402e1ff3de9a7fd59f841a1eafda9b4362a5004137eb5 lift_rv32im_v2_14.zkr
+-7550c628a63b5780a8a2171318bf7da78c16d78a1e01f1ec6161b098a641b9be lift_rv32im_v2_15.zkr
+-64aab67743e1832806894013e453b1b8b75266a859106d157be95265cdb4cd4b lift_rv32im_v2_16.zkr
+-8147f064afadfb14ba03383fcf3b9579a824c16b7616a0b224554536d71fe894 lift_rv32im_v2_17.zkr
+-83f3d700b51b25bae139a3db9f288c045d3abf6b60ce3bb9ce1b7224621fc041 lift_rv32im_v2_18.zkr
+-5ea06b97c72e79e1f9ebb563f58353dea6af99d76ddb61b196eb871de8b0b1e5 lift_rv32im_v2_19.zkr
+-a7f7d4331faa0f310ba7129c1a5532345b5a378c488743671c11b9340e41d412 lift_rv32im_v2_20.zkr
+-cea7728476c68a0c737eca4ecb9a817f3729aadcf0c2d27e3a676fd9ac724750 lift_rv32im_v2_21.zkr
+-90885a5ccf79cbe2d5a9b9371ccccb0aed751f9af7e7f2d3f44b3f30461f96bf lift_rv32im_v2_22.zkr
+-a53676f5b1a7cb2657823987b5d101f041c404ffa6f049c8f156a012843cca18 lift_rv32im_v2_23.zkr
+-c66610e89712f08c4d6f95c1092d0d9a362af80f3dd946e7d519b8d8403dfb93 lift_rv32im_v2_24.zkr
+-70098e4ff2dd94cc3ef3df1251aa33c238c3fe0e0c7e79311c25cc3d14dfc87b lift_rv32im_v2_povw_14.zkr
+-616e56235e18c2307ac056e6b03478f9cb9239c34761810deffe8b078a4b79d6 lift_rv32im_v2_povw_15.zkr
+-f9543b25ed5c4f7b9d034f52215ac46242d19d4cdcd621c4b39e3ab4cee2a245 lift_rv32im_v2_povw_16.zkr
+-04480376409ee393854b2c0eac8cc64a9f90f4ebde3c9520f281bbae8b3b7c50 lift_rv32im_v2_povw_17.zkr
+-7ac76fef3ea5d964c5006940b5dde599769e557f62922080c0ef005f44cc317f lift_rv32im_v2_povw_18.zkr
+-3a785fdbe698230a6b2817d116c78b537a228f6e8c8a1e8dd452095bef7b0e66 lift_rv32im_v2_povw_19.zkr
+-c212b1441df942f8e99fe285e5b2037d814024b4d8c7fd8f4742d7593e2332b5 lift_rv32im_v2_povw_20.zkr
+-62aa05e3a5ec96f4bc70dc75b7b499685e76816d931b1b7e79a17c51bd811a8a lift_rv32im_v2_povw_21.zkr
+-33246b3b2916a18560c35c7ab922fb5336bb39921714c24a7e3680d993c78b74 lift_rv32im_v2_povw_22.zkr
+-73bce05f0f55b79d2d110e61b7fd9e4e966f6cdaa04179d7dddadbc3c373fed1 lift_rv32im_v2_povw_23.zkr
+-fbe0706b613ef55a743f0eefc10538315159e825c7aebbff0378bfd8962ada6b lift_rv32im_v2_povw_24.zkr
++f5a15206a7e08112434dc883bd7f0c1b1e2dbebfcd7b6654aec77b5e8a345a57 lift_rv32im_v2_14.zkr
++e01825d668420470307fb99928336bf3317d338f06d835a1b38634960e23616f lift_rv32im_v2_15.zkr
++41c979756a296c7f83a2c48adc9143121ffec8e1204adbc3e197d8138538f2d0 lift_rv32im_v2_16.zkr
++a5974505a5453340fddef2abbcff5cefe9087ffad425de65683d101a3be2c88f lift_rv32im_v2_17.zkr
++3abca8d636035b35fe8c6e006b4d51ffb145998d39e952c6270a1c4fdccf74fc lift_rv32im_v2_18.zkr
++524e9cced782ddaf9da4d656cb16dcaf1311dc17c273a44340c4ee18ebaa284b lift_rv32im_v2_19.zkr
++bd6c30f06681e383bd1f83388e914a8875c3de1618ffcfca5a3b8e0fd0145193 lift_rv32im_v2_20.zkr
++27cae8a1bb2ad0e80b7b5999c7cbb7fe17f34e6d28657d7ddf3ceb3d6f6bc615 lift_rv32im_v2_21.zkr
++e8bf00b923c7528a861e346ee778beee67aaa8e0f6ba707b7ec24e73c31d15f2 lift_rv32im_v2_22.zkr
++dcf8fb21b926e37327c52c8c98464978ec576da50a62ed1e7721ced20b5411b3 lift_rv32im_v2_23.zkr
++db4dc0f4292c2ae52927c2f547e7ab874f85252d13843d0335aa7f8ddaf3fffa lift_rv32im_v2_24.zkr
++5bb9c794169d6e2472a0f02c21ca526a668048bfd1f2daeeba8868a45db4489f lift_rv32im_v2_povw_14.zkr
++71e40c5f8f850129985b4b754007e2b955d54e07407282af507d1e9f4b7520f1 lift_rv32im_v2_povw_15.zkr
++a8cfa4cd7ad0f2e287db9b0c670463fcde0bd3f8ec11d8ab0a4876e0ed0cca19 lift_rv32im_v2_povw_16.zkr
++86b93da5eb9be6726c39fe1b3c69b8d958e6015f45452071a4010aeff826263e lift_rv32im_v2_povw_17.zkr
++f11a4e40a22073b7806956709da97cb7c3f19276acd0cc13d63ddbdc749f1864 lift_rv32im_v2_povw_18.zkr
++c0462ae89259b5f282b4dfc08381c86f3dfb248c99093e7d102fc6b3be775933 lift_rv32im_v2_povw_19.zkr
++070c306fb4eeccd3cf6222926ecbff66ad9e07cc514f2b3a33f08566256188d0 lift_rv32im_v2_povw_20.zkr
++e6b819a0789dc6e877815f9743ddf4ca38723f13e3b82226dd49855ed18b817e lift_rv32im_v2_povw_21.zkr
++1ce147b8ba8965bb18f89b0bfad4c541cb636f487bd882a9d6eaa8104e6bdf89 lift_rv32im_v2_povw_22.zkr
++7e8609714e31354dfa56a2628e8a0a1a117f7cecf6d5df7f8b3f5cf77bb245ad lift_rv32im_v2_povw_23.zkr
++eab39a820d4d71fb97fa9e6917cc7985b9f9757181f6fc95c76f95926a6e5c00 lift_rv32im_v2_povw_24.zkr
+ f99657cf182e53df3810e0c88b6e2aa10a17af9c086b93dbb941bf4ea17ebde7 test_recursion_circuit.zkr
+-c9e7b80177d407092765b955fc21ab9caa8454e3c42760b24f741da73806d777 join.zkr
+-a38633feca1199ecc6586688beded4245346f697c188f97ea1dcd71f5d67347e join_povw.zkr
+-0a51d1574f22ab905a072790052ef02833b5db883cd1560a0ab50ef4abc1ad51 join_unwrap_povw.zkr
+-b934de702b008bb52113acf51ca9e5306f0717e43e68dc9d1bdb5dbed3d4e1ff resolve.zkr
+-a2a5f538c8582b88c6e8df1316ce5b9e18a38b8caca00f1a76a15d752d71a55a resolve_povw.zkr
+-bc449dea7058542723b4f921c68d45ae127462375ad46bef4337f71ae8b2ab8a resolve_unwrap_povw.zkr
+-f63b8d377542f3b597d988bd30ac87a0ad097cf2601c4cdb37e1a261e056eb30 identity.zkr
+-43d3e93db492fc04d35759462a2b23e6b7af8373d6bf8183d1516e71d306e428 unwrap_povw.zkr
+-9cd358e1f3ef7275822c4f630877ac99ad8dbb4c41d8906488c782aadabecd82 union.zkr
++c944cc631e6ecf3a8e88a8a2ed8f06e9697264e750b519f2d216fb18bdeb9ce8 join.zkr
++d85beab50b37a538e3e2d72d332ea2e0a40c1695a01f9402b951a4601e2864a5 join_povw.zkr
++f868668d5b5a0d05e01a78cbede070e01426715310f998b1d171555adc395c62 join_unwrap_povw.zkr
++f053c0a41c8f0deca1448b382e2cc1d1db8056297bd7fe21b174dd5e0b945446 resolve.zkr
++4170eccd5759d1b632e510ff408de2e55a6f104e311e2e7b63e57b2a906853a7 resolve_povw.zkr
++00a36f2050e7b27c46cc64c3d87359bb446342687566f6b9f9fd2705f1d3e70b resolve_unwrap_povw.zkr
++5779c6ec7b179f63b2b7727a90dbeeb21de05f72cd89ca831058ca834045036d identity.zkr
++3f9348acfcf6c1d144f7162964ab0c80fe3a2a1f5bb904cd8f77218cce6795c4 unwrap_povw.zkr
++87c030ef29bc319d5cd6120dcf73197a433978d2e35b14a576fb5cce011617f7 union.zkr
+diff --git a/zirgen/circuit/recursion/code.h b/zirgen/circuit/recursion/code.h
+index a90157f..e017020 100644
+--- a/zirgen/circuit/recursion/code.h
++++ b/zirgen/circuit/recursion/code.h
+@@ -149,7 +149,7 @@ constexpr size_t kCodeSize = 23;
+ constexpr size_t kDataSize = 128;
+ constexpr size_t kMixSize = 20;
+ constexpr size_t kAccumSize = 12;
+-constexpr size_t kRecursionPo2 = 18;
++constexpr size_t kRecursionPo2 = 20;
+ constexpr size_t kAllowedCodeMerkleDepth = 8; // allows for 2^8 allowed code roots.
+ constexpr size_t kNumRollup = 2;
+ 
+diff --git a/zirgen/circuit/recursion/encode.cpp b/zirgen/circuit/recursion/encode.cpp
+index dfe1ce3..ff72d5d 100644
+--- a/zirgen/circuit/recursion/encode.cpp
++++ b/zirgen/circuit/recursion/encode.cpp
+@@ -768,7 +768,8 @@ struct Instructions {
+           }
+         })
+         .Case<HashFoldOp>([&](HashFoldOp op) {
+-          if (hashType == HashType::SHA256) {
++          auto kind = cast<DigestType>(op.getOut().getType()).getKind();
++          if (kind == DigestKind::Sha256 || hashType == HashType::SHA256) {
+             toId[op.getOut()] = doShaFold(toId[op.getLhs()], toId[op.getRhs()]);
+           } else if (hashType == HashType::POSEIDON2) {
+             toId[op.getOut()] = doPoseidon2Fold(toId[op.getLhs()], toId[op.getRhs()]);
+diff --git a/zirgen/circuit/recursion/test/AB.cpp b/zirgen/circuit/recursion/test/AB.cpp
+index f572bde..260888c 100644
+--- a/zirgen/circuit/recursion/test/AB.cpp
++++ b/zirgen/circuit/recursion/test/AB.cpp
+@@ -18,6 +18,9 @@
+ 
+ #include "zirgen/circuit/recursion/test/AB.h"
+ 
++#include "zirgen/circuit/verify/fri.h"
++#include "zirgen/compiler/zkp/baby_bear.h"
++
+ #include <gmock/gmock.h>
+ #include <gtest/gtest.h>
+ 
+@@ -45,6 +48,22 @@ TEST(RECURSION, IopAB) {
+   });
+ }
+ 
++TEST(RECURSION, LezPowTranscript) {
++  doAB(HashType::POSEIDON2, {{1, 2, 3, 4, 5, 6, 7, 8, 24830, 13}},
++       [&](Buffer out, ReadIopVal iop) {
++         iop.commit(iop.readDigests(1)[0]);
++         verify::verifyPow(iop, 20);
++         std::array<uint32_t, 4> next = {1939072093, 435284316, 614264803, 1509554673};
++         Val sum(0);
++         for (size_t i = 0; i < next.size(); ++i) {
++           Val raw = iop.rngBaseVal() * kBabyBearToMontgomery;
++           eq(raw, next[i]);
++           sum = sum + raw;
++         }
++         out[0] = sum;
++       });
++}
++
+ TEST(RECURSION, IopABMixed) {
+   doAB(HashType::MIXED_POSEIDON2_SHA,
+        {{1, 2, 300000, 4, 5, 6, 7, 8, 9, 10}},
+diff --git a/zirgen/circuit/verify/fri.cpp b/zirgen/circuit/verify/fri.cpp
+index ffec017..5267f58 100644
+--- a/zirgen/circuit/verify/fri.cpp
++++ b/zirgen/circuit/verify/fri.cpp
+@@ -16,9 +16,48 @@
+ 
+ #include "zirgen/circuit/verify/merkle.h"
+ #include "zirgen/circuit/verify/poly.h"
++#include "zirgen/compiler/zkp/baby_bear.h"
+ 
+ namespace zirgen::verify {
+ 
++void verifyPow(ReadIopVal& iop, size_t bits) {
++  if (bits == 0)
++    return;
++  assert(bits <= 32);
++  // The native transcript hashes raw Montgomery words as little-endian bytes.
++  std::vector<Val> seed;
++  for (size_t i = 0; i < 8; ++i) {
++    Val raw = iop.rngBaseVal() * kBabyBearToMontgomery;
++    Val lo = raw & 0xffff;
++    seed.push_back(lo);
++    seed.push_back((raw - lo) / 65536);
++  }
++  auto halves = iop.readBaseVals(2);
++  for (auto& half : halves) {
++    half = half * kBabyBearToMontgomery;
++    eq(half, half & 0xffff);
++  }
++  // Both SHA digests together encode the single padded SHA-256 block.
++  std::vector<Val> tail(16, Val(0));
++  tail[0] = halves[0];
++  tail[1] = halves[1];
++  tail[2] = Val(0x80);
++  tail[15] = Val(0x2001); // 288 bits, encoded big-endian
++  auto digest = fold(intoDigest(seed, Zll::DigestKind::Sha256),
++                     intoDigest(tail, Zll::DigestKind::Sha256));
++  auto out = fromDigest(digest, 16);
++  for (size_t byte = 0; byte * 8 < bits; ++byte) {
++    size_t n = std::min(size_t(8), bits - byte * 8);
++    uint32_t mask = ((0xff << (8 - n)) & 0xff) << (8 * (byte % 2));
++    eqz(out[byte / 2] & mask);
++  }
++  // Eight digest words, each represented as two u16s for a SHA transcript.
++  std::vector<Val> nonceDigest(16, Val(0));
++  nonceDigest[0] = halves[0];
++  nonceDigest[2] = halves[1];
++  iop.commit(intoDigest(nonceDigest));
++}
++
+ void rev_butterfly(Val* io, size_t po2) {
+   if (po2 == 0)
+     return;
+@@ -94,8 +133,10 @@ struct VerifyRoundInfo {
+ 
+   VerifyRoundInfo(ReadIopVal& iop, size_t inDomain)
+       : domain(inDomain / kFriFold)
+-      , merkle("fri", iop, domain, kFriFold, kQueries, /*useExtension=*/true)
+-      , mix(iop.rngExtVal()) {}
++      , merkle("fri", iop, domain, kFriFold, kQueries, /*useExtension=*/true) {
++    verifyPow(iop, kGrindFriFoldBits);
++    mix = iop.rngExtVal();
++  }
+ 
+   void verifyQuery(ReadIopVal& iop, Val* pos, Val* goal) const {
+     // Compute which group we are in
+@@ -130,6 +171,7 @@ void friVerify(ReadIopVal& iop, size_t deg, InnerVerify inner) {
+   std::vector<Val> finalCoeffs = iop.readExtVals(deg);
+   auto digest = hash(finalCoeffs);
+   iop.commit(digest);
++  verifyPow(iop, kGrindQueryBits);
+   // Get the generator for the final polynomial evaluations
+   Val gen = kRouFwd[log2Ceil(domain)];
+   // Do queries
+diff --git a/zirgen/circuit/verify/fri.h b/zirgen/circuit/verify/fri.h
+index 8d2797f..b4d1c29 100644
+--- a/zirgen/circuit/verify/fri.h
++++ b/zirgen/circuit/verify/fri.h
+@@ -45,6 +45,9 @@ static constexpr uint32_t kRouRev[] = {
+     704606912,  95395244,   15672543,   647517488,  584175179,  137728885,  749463956,
+ };
+ 
++// Consume a grinding nonce and bind it to the transcript before the next challenge.
++void verifyPow(ReadIopVal& iop, size_t bits);
++
+ Val fold_eval(const std::vector<Val>& values, Val x);
+ 
+ using InnerVerify = std::function<Val(ReadIopVal& iop, Val idx)>;
+diff --git a/zirgen/circuit/verify/verify.cpp b/zirgen/circuit/verify/verify.cpp
+index 6a4e949..3a28f0c 100644
+--- a/zirgen/circuit/verify/verify.cpp
++++ b/zirgen/circuit/verify/verify.cpp
+@@ -91,6 +91,7 @@ VerifyInfo verify(ReadIopVal& iop, size_t po2, const CircuitInterface& circuit)
+   verifyInfo.codeRoot = codeMerkle.getRoot();
+ 
+   // Generate accum mixing data
++  verifyPow(iop, kGrindLookupBits);
+   std::vector<Val> accumMix;
+   for (size_t i = 0; i < circuit.mix_size(); i++) {
+     accumMix.push_back(iop.rngBaseVal());
+@@ -100,12 +101,14 @@ VerifyInfo verify(ReadIopVal& iop, size_t po2, const CircuitInterface& circuit)
+   MerkleTreeVerifier accumMerkle("accum", iop, domain, accumSize, kQueries);
+ 
+   // Set the Fiat-Shamir parameter for mixing constraint polynomials
++  verifyPow(iop, kGrindPolyMixBits);
+   Val polyMix = dbg("polyMix: %u", iop.rngExtVal());
+ 
+   // Read check merkle root
+   MerkleTreeVerifier checkMerkle("check", iop, domain, kCheckSize, kQueries);
+ 
+   // Pick a random place to check the polynomial constaints at
++  verifyPow(iop, kGrindDeepBits);
+   Val Z = iop.rngExtVal();
+   if (kDebug)
+     XLOG("Z: %u", Z);
+@@ -153,6 +156,7 @@ VerifyInfo verify(ReadIopVal& iop, size_t po2, const CircuitInterface& circuit)
+   eq(check, result);
+ 
+   // Set the Fiat-Shamir parameter for mixing DEEP polynomials (U)
++  verifyPow(iop, kGrindFriMixBits);
+   Val mix = iop.rngExtVal();
+ 
+   // Make the mixed U polynomials
+diff --git a/zirgen/compiler/codegen/gen_recursion.cpp b/zirgen/compiler/codegen/gen_recursion.cpp
+index 663c6c3..8272afa 100644
+--- a/zirgen/compiler/codegen/gen_recursion.cpp
++++ b/zirgen/compiler/codegen/gen_recursion.cpp
+@@ -29,6 +29,10 @@ namespace zirgen {
+ 
+ namespace {
+ 
++llvm::cl::opt<bool> emitZkrDebug("emit-zkr-debug",
++                                 llvm::cl::desc("Write instruction source locations"),
++                                 llvm::cl::init(true));
++
+ class EmitRecursionPass : public impl::EmitRecursionBase<EmitRecursionPass> {
+ public:
+   EmitRecursionPass() = default;
+@@ -61,6 +65,9 @@ void emitRecursion(const std::string& path, func::FuncOp func, recursion::Encode
+   auto encoded = recursion::encode(recursion::HashType::POSEIDON2, &func.front(), &toId, stats);
+   ofs->write(reinterpret_cast<const char*>(encoded.data()), encoded.size() * sizeof(uint32_t));
+ 
++  if (!emitZkrDebug)
++    return;
++
+   std::map<uint64_t, mlir::Location> locs;
+   for (const auto& elem : toId) {
+     locs.emplace(elem.second, elem.first.getLoc());
+diff --git a/zirgen/compiler/codegen/protocol_info_const.h b/zirgen/compiler/codegen/protocol_info_const.h
+index 0ba1794..cdbad1b 100644
+--- a/zirgen/compiler/codegen/protocol_info_const.h
++++ b/zirgen/compiler/codegen/protocol_info_const.h
+@@ -27,7 +27,7 @@ const uint32_t PROTOCOL_INFO_LEN = 16;
+ // NOTE: Length of the array is +1 for the null terminator.
+ typedef std::array<char, PROTOCOL_INFO_LEN + 1> ProtocolInfo;
+ 
+-const ProtocolInfo PROOF_SYSTEM_INFO = {"RISC0_STARK:v1__"};
++const ProtocolInfo PROOF_SYSTEM_INFO = {"RISC0_STARK:lez2"};
+ 
+ const ProtocolInfo RECURSION_CIRCUIT_INFO = {"RECURSION:rev1v1"};
+ 
+diff --git a/zirgen/compiler/zkp/zkp.h b/zirgen/compiler/zkp/zkp.h
+index 87588b5..31cb26a 100644
+--- a/zirgen/compiler/zkp/zkp.h
++++ b/zirgen/compiler/zkp/zkp.h
+@@ -26,7 +26,13 @@ constexpr size_t kBlockSize = kDigestWords * 2;
+ constexpr size_t kDigestBytes = kDigestWords * kWordSize;
+ 
+ // zkp parameters
+-constexpr size_t kQueries = 50;    // TODO bits of TODO security
++constexpr size_t kQueries = 136;
++constexpr size_t kGrindLookupBits = 16;
++constexpr size_t kGrindPolyMixBits = 0;
++constexpr size_t kGrindDeepBits = 13;
++constexpr size_t kGrindFriMixBits = 20;
++constexpr size_t kGrindFriFoldBits = 10;
++constexpr size_t kGrindQueryBits = 20;
+ constexpr size_t kZKCycles = 1994; // TODO: would be nice to calculate this in code
+ 
+ } // namespace zirgen

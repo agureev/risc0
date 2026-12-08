@@ -31,20 +31,10 @@ pub struct Prover<'a, H: Hal> {
     taps: &'a TapSet<'a>,
     iop: WriteIOP<H::Field>,
     groups: Vec<Option<PolyGroup<H>>>,
+    #[cfg(feature = "circuit_debug")]
+    trace_groups: Vec<Option<H::Buffer<H::Elem>>>,
     cycles: usize,
     po2: usize,
-}
-
-fn make_coeffs<H: Hal>(hal: &H, witness: &H::Buffer<H::Elem>, count: usize) -> H::Buffer<H::Elem> {
-    scope!("make_coeffs");
-    let coeffs = hal.alloc_elem("coeffs", witness.size());
-    hal.eltwise_copy_elem(&coeffs, witness);
-    // Do interpolate
-    hal.batch_interpolate_ntt(&coeffs, count);
-    // Convert f(x) -> f(3x), which effective multiplies coefficients c_i by 3^i.
-    #[cfg(not(feature = "circuit_debug"))]
-    hal.zk_shift(&coeffs, count);
-    coeffs
 }
 
 impl<'a, H: Hal> Prover<'a, H> {
@@ -57,6 +47,8 @@ impl<'a, H: Hal> Prover<'a, H> {
             groups: std::iter::repeat_with(|| None)
                 .take(taps.num_groups())
                 .collect(),
+            #[cfg(feature = "circuit_debug")]
+            trace_groups: (0..taps.num_groups()).map(|_| None).collect(),
             cycles: 0,
             po2: usize::MAX,
         }
@@ -89,7 +81,25 @@ impl<'a, H: Hal> Prover<'a, H> {
             self.taps.group_name(tap_group_index)
         );
 
-        let coeffs = make_coeffs(self.hal, witness, group_size);
+        let coeffs = self.hal.alloc_elem("coeffs", witness.size());
+        self.hal.eltwise_copy_elem(&coeffs, witness);
+        self.hal.batch_interpolate_ntt(&coeffs, group_size);
+        #[cfg(feature = "circuit_debug")]
+        {
+            // Constraint diagnostics use the trace domain. Only the shifted domain
+            // below may enter a proof, including proofs made with circuit_debug.
+            let trace = self
+                .hal
+                .alloc_elem("debug trace LDE", witness.size() * INV_RATE);
+            self.hal.batch_expand_into_evaluate_ntt(
+                &trace,
+                &coeffs,
+                group_size,
+                crate::core::log2_ceil(INV_RATE),
+            );
+            self.trace_groups[tap_group_index] = Some(trace);
+        }
+        self.hal.zk_shift(&coeffs, group_size);
         let group_ref = self.groups[tap_group_index].insert(PolyGroup::new(
             self.hal,
             coeffs,
@@ -127,6 +137,32 @@ impl<'a, H: Hal> Prover<'a, H> {
         // DEEP-ALI paper for details on the construction of the check_poly.
         let check_poly = self.hal.alloc_elem("check_poly", ext_size * domain);
 
+        #[cfg(feature = "circuit_debug")]
+        {
+            let trace: Vec<_> = self
+                .trace_groups
+                .iter()
+                .map(|g| g.as_ref().unwrap())
+                .collect();
+            circuit_hal.eval_check(
+                &check_poly,
+                &trace,
+                globals,
+                poly_mix,
+                self.po2,
+                self.cycles,
+            );
+            check_poly.view(|out| {
+                for row in 0..self.cycles {
+                    assert!(
+                        (0..ext_size)
+                            .all(|limb| out[limb * domain + row * INV_RATE] == H::Elem::ZERO),
+                        "constraint failure on trace row {row}"
+                    );
+                }
+            });
+            self.trace_groups.clear();
+        }
         let groups: Vec<&_> = self
             .groups
             .iter()
@@ -140,15 +176,6 @@ impl<'a, H: Hal> Prover<'a, H> {
             self.po2,
             self.cycles,
         );
-
-        #[cfg(feature = "circuit_debug")]
-        check_poly.view(|check_out| {
-            for i in (0..domain).step_by(4) {
-                if check_out[i] != H::Elem::ZERO {
-                    tracing::debug!("check[{i}] = 0x{:08x?}", check_out[i].to_u32_words()[0]);
-                }
-            }
-        });
 
         // Convert to coefficients.  Some tricky business here with the fact that
         // checkPoly is really an FpExt polynomial.  Nicely for us, since all the
@@ -363,13 +390,15 @@ impl<'a, H: Hal> Prover<'a, H> {
             check_group.merkle.prove(self.hal, iop, idx);
         });
 
-        let proven_soundness_error =
-            super::soundness::proven::<H>(self.taps, final_poly_coeffs.size());
-        tracing::debug!("proven_soundness_error: {proven_soundness_error:?}");
-
-        let conjectured_security =
-            super::soundness::toy_model_security::<H>(self.taps, final_poly_coeffs.size());
-        tracing::debug!("conjectured_security: {conjectured_security:?}");
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            tracing::debug!(
+                list_decoding_bits =
+                    super::soundness::proven::<H>(self.taps, final_poly_coeffs.size()),
+                toy_model_bits =
+                    super::soundness::toy_model_security::<H>(self.taps, final_poly_coeffs.size()),
+                "Upstream estimates before LEZ grinding and receipt composition"
+            );
+        }
 
         // Return final proof
         let proof = self.iop.proof;

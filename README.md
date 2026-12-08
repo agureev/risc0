@@ -1,6 +1,7 @@
 > [!IMPORTANT]
-> `main` is the development branch.
-> When building applications or running examples, use the [latest release](https://github.com/risc0/risc0/releases) instead.
+> The LEZ fork changes the STARK transcript and the recursion and Keccak control roots.
+> Build the LEZ guest against the fork so it embeds the new Keccak root. Pin that
+> guest image and the same fork revision in the LEZ prover and verifier.
 
 <p align="center">
   <a href="https://risczero.com" target="_blank">
@@ -22,9 +23,9 @@ RISC Zero is a zero-knowledge verifiable general computing platform based on
 
 A [zero knowledge proof][zk-proof] allows one party (the prover) to convince
 another party (the verifier) that something is true without revealing all the
-details. In the case of RISC Zero, the prover can show they correctly executed
-some code (known to both parties), while only revealing to the verifier the
-output of the code, not any of its inputs or any state during execution.
+details. In RISC Zero, the guest can read private inputs and publish selected
+outputs in a journal. The verifier checks the receipt against that journal and
+the expected guest image.
 
 The code runs in a special virtual machine, called a _zkVM_. The RISC Zero zkVM
 emulates a small [RISC-V] computer, allowing it to run arbitrary code in any
@@ -52,30 +53,21 @@ provides the proof of correct execution. This receipt consists of 2 parts: the
 journal written during execution and a blob of opaque cryptographic data called
 the _seal_.
 
-The verifier can then verify the receipt and examine the log. If any tampering
-was done to the journal or the seal, the receipt will fail to verify.
-Additionally, it is cryptographically infeasible to generate a valid receipt
-unless the output of the journal is the exactly correct output for some valid
-execution of the method whose image ID matches the receipt. In summary, the
-receipt acts as a zero-knowledge proof of correct execution.
-
-Because the protocol is zero-knowledge, the verifier cannot infer anything about
-the details of the execution or any data passed between the host and the guest
-(aside from what is implied by the data written to the journal and the correct
-execution of the code).
+Soundness measures the difficulty of producing an accepted receipt for a false
+execution claim. The privacy goal is to hide execution details and private inputs
+beyond the public claim, journal and visible receipt metadata.
 
 ## Security
 
-This code implements a [three-layer recursive proof system][zksummit10-talk],
-based on the well-studied zk-STARK protocol and Groth16 protocol. An overview of
-the underlying cryptographic assumptions can be found on our [Security
-Model][security-model] page. With default parameters, this system achieves
-perfect zero-knowledgeness and 98 bits of conjectured security. Our STARK
-protocol is described in [Scalable, Transparent Arguments of RISC-V
-Integrity][proof-system-in-detail], and a soundness/security calculator is
-included in the `soundness.rs` file.
+This fork targets 100 bits of classical soundness for the succinct receipt
+accepted by LEZ. The parameter estimates are conditional. A concrete soundness
+reduction and a joint witness-hiding proof remain open. The fork analysis records
+the exact admission rule, cryptographic assumptions and reproducible calculator.
+[LEZ security analysis](risc0/zkp/src/docs/lez-security.md).
 
-To run the calculator, use `RUST_LOG=risc0_zkp=debug` when running a proof.
+The upstream [architecture][zksummit10-talk] also includes a Groth16 wrapper. Its security and
+deployment parameters are outside the LEZ succinct profile. See the upstream
+[security model][security-model] and [STARK protocol][proof-system-in-detail].
 
 ## Getting Started
 

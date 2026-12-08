@@ -43,6 +43,11 @@ use risc0_zkp::{
     taps::TapSet,
 };
 
+pub use risc0_zkp::RECURSION_PO2;
+
+/// Independent random rows reserved in each private recursion column at this height.
+pub const RECURSION_ZK_CYCLES: usize = 32768;
+
 pub const REGISTER_GROUP_ACCUM: usize = 0;
 pub const REGISTER_GROUP_CODE: usize = 1;
 pub const REGISTER_GROUP_CTRL: usize = 1;

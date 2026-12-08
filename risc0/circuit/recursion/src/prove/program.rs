@@ -19,7 +19,6 @@ use risc0_zkp::{
     field::baby_bear::{BabyBear, BabyBearElem},
     hal::{self, Hal},
     prove::poly_group::PolyGroup,
-    ZK_CYCLES,
 };
 
 use super::RECURSION_CODE_SIZE;
@@ -54,7 +53,10 @@ impl Program {
             po2,
         };
         assert_eq!(prog.code.len() % RECURSION_CODE_SIZE, 0);
-        assert!(prog.code.len() <= (RECURSION_CODE_SIZE * ((1 << po2) - ZK_CYCLES)));
+        assert!(
+            prog.code_rows() + super::blinding_rows(po2) <= 1 << po2,
+            "recursion program and blinding rows exceed the trace"
+        );
         prog
     }
 

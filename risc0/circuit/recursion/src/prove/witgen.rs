@@ -29,6 +29,7 @@ use crate::{CircuitImpl, CIRCUIT};
 use super::{preflight::Preflight, CircuitAccumulator, CircuitWitnessGenerator, Program};
 
 pub(crate) struct WitnessGenerator<H: Hal> {
+    blinding_rows: usize,
     work_cycles: u32,
     total_cycles: u32,
     pub global: H::Buffer<H::Elem>,
@@ -50,6 +51,7 @@ where
         scope!("witgen");
 
         let total_cycles = 1 << zkr.po2;
+        let blinding_rows = super::blinding_rows(zkr.po2);
 
         let global = vec![BabyBearElem::INVALID; CircuitImpl::OUTPUT_SIZE];
         let global = hal.copy_from_elem("global", &global);
@@ -98,23 +100,8 @@ where
             )
             .context("witness generation failure")?;
 
-        // Add random noise to end of the data columns
         scope!("noise", {
-            use risc0_zkp::ZK_CYCLES;
-            let mut rng = rand::rng();
-            let noise: Vec<BabyBearElem> = (0..ZK_CYCLES * CIRCUIT.data_size())
-                .map(|_| BabyBearElem::random(&mut rng))
-                .collect();
-            hal.eltwise_copy_elem_slice(
-                &data,
-                &noise,
-                CIRCUIT.data_size(),      // from_rows
-                ZK_CYCLES,                // from_cols
-                0,                        // from_offset
-                ZK_CYCLES,                // from_stride
-                total_cycles - ZK_CYCLES, // into_offset
-                total_cycles,             // into_stride
-            );
+            Self::blind_columns(hal, &data, CIRCUIT.data_size(), total_cycles, blinding_rows);
         });
 
         // Zero out 'invalid' entries in data and output.
@@ -124,6 +111,7 @@ where
         });
 
         Ok(Self {
+            blinding_rows,
             work_cycles,
             total_cycles: total_cycles as u32,
             global,
@@ -131,6 +119,38 @@ where
             data,
             accum,
         })
+    }
+
+    fn blind_columns(
+        hal: &H,
+        buffer: &H::Buffer<H::Elem>,
+        columns: usize,
+        cycles: usize,
+        rows: usize,
+    ) {
+        use rand::RngCore;
+        use risc0_zkp::field::baby_bear::P;
+        // The prover can rejection-sample. Raw Montgomery residues below P
+        // are in bijection with field elements. Draw afresh for every cell.
+        let mut rng = rand::rng();
+        let noise: Vec<_> = (0..columns * rows)
+            .map(|_| loop {
+                let word = rng.next_u32() >> 1;
+                if word < P {
+                    break BabyBearElem::new_raw(word);
+                }
+            })
+            .collect();
+        hal.eltwise_copy_elem_slice(
+            buffer,
+            &noise,
+            columns,
+            rows,
+            0,
+            rows,
+            cycles - rows,
+            cycles,
+        );
     }
 
     pub fn accum<C: CircuitAccumulator<H>>(
@@ -143,23 +163,13 @@ where
 
         let mix = hal.copy_from_elem("mix", mix);
 
-        // Add random noise to end of accum
         scope!("noise", {
-            use risc0_zkp::ZK_CYCLES;
-            let mut rng = rand::rng();
-            let total_cycles = self.total_cycles as usize;
-            let noise: Vec<BabyBearElem> = (0..ZK_CYCLES * CIRCUIT.accum_size())
-                .map(|_| BabyBearElem::random(&mut rng))
-                .collect();
-            hal.eltwise_copy_elem_slice(
+            Self::blind_columns(
+                hal,
                 &self.accum,
-                &noise,
-                CIRCUIT.accum_size(),     // from_rows
-                ZK_CYCLES,                // from_cols
-                0,                        // from_offset
-                ZK_CYCLES,                // from_stride
-                total_cycles - ZK_CYCLES, // into_offset
-                total_cycles,             // into_stride
+                CIRCUIT.accum_size(),
+                self.total_cycles as usize,
+                self.blinding_rows,
             );
         });
 
@@ -179,5 +189,35 @@ where
         });
 
         Ok(mix)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WitnessGenerator;
+    use risc0_zkp::{
+        core::hash::poseidon2::Poseidon2HashSuite,
+        field::{baby_bear::BabyBearElem, Elem as _},
+        hal::{cpu::CpuHal, Hal as _},
+    };
+
+    #[test]
+    fn blinding_fills_only_the_reserved_rows_of_each_column() {
+        let hal = CpuHal::new(Poseidon2HashSuite::new_suite());
+        let (columns, cycles, rows) = (3, 32, 8);
+        let mask = || {
+            let buffer = hal.alloc_elem_init("mask test", columns * cycles, BabyBearElem::INVALID);
+            WitnessGenerator::blind_columns(&hal, &buffer, columns, cycles, rows);
+            let values = buffer.as_slice();
+            let mut masks = Vec::with_capacity(columns * rows);
+            for column in values.chunks_exact(cycles) {
+                let (active, blind) = column.split_at(cycles - rows);
+                assert!(active.iter().all(|x| !x.is_valid()));
+                assert!(blind.iter().all(|x| x.is_reduced()));
+                masks.extend_from_slice(blind);
+            }
+            masks
+        };
+        assert_ne!(mask(), mask());
     }
 }

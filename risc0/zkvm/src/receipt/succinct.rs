@@ -24,8 +24,11 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use derive_more::Debug;
 use risc0_binfmt::{read_sha_halfs, tagged_struct, Digestible};
 use risc0_circuit_recursion::{
-    control_id::{ALLOWED_CONTROL_ROOT, MIN_LIFT_PO2, POSEIDON2_CONTROL_IDS, SHA256_CONTROL_IDS},
-    CircuitImpl, CIRCUIT,
+    control_id::{
+        ALLOWED_CONTROL_IDS, ALLOWED_CONTROL_ROOT, MIN_LIFT_PO2, POSEIDON2_CONTROL_IDS,
+        SHA256_CONTROL_IDS,
+    },
+    CircuitImpl, CIRCUIT, RECURSION_PO2,
 };
 use risc0_core::field::baby_bear::BabyBearElem;
 use risc0_zkp::{
@@ -41,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     claim::Unknown,
     receipt::{
-        merkle::{MerkleGroup, MerkleProof},
+        merkle::{MerkleGroup, MerkleProof, ALLOWED_CODE_MERKLE_DEPTH},
         VerifierContext,
     },
     sha, MaybePruned,
@@ -134,15 +137,30 @@ impl<Claim> SuccinctReceipt<Claim> {
             });
         }
 
+        // This root commits to the indexed, height-20 Poseidon2 programs embedded in the verifier.
+        let default_root = params.control_root == ALLOWED_CONTROL_ROOT;
+        if default_root {
+            if self.hashfn != "poseidon2" {
+                return Err(VerificationError::InvalidHashSuite);
+            }
+            let path = &self.control_inclusion_proof;
+            if path.digests.len() != ALLOWED_CODE_MERKLE_DEPTH
+                || ALLOWED_CONTROL_IDS.get(path.index as usize) != Some(&self.control_id)
+            {
+                return Err(VerificationError::ControlVerificationError {
+                    control_id: self.control_id,
+                });
+            }
+        }
         let suite = ctx
             .suites
             .get(&self.hashfn)
             .ok_or(VerificationError::InvalidHashSuite)?;
 
-        let check_code = |_, &control_id: &Digest| -> Result<(), VerificationError> {
+        let check_code = |po2, &control_id: &Digest| -> Result<(), VerificationError> {
             // Ensure that the control_id decoded from the seal matches the one in the
             // SuccinctReceipt metadata.
-            if control_id != self.control_id {
+            if control_id != self.control_id || (default_root && po2 != RECURSION_PO2 as u32) {
                 return Err(VerificationError::ControlVerificationError { control_id });
             }
 
@@ -402,7 +420,7 @@ mod tests {
     fn succinct_receipt_verifier_parameters_is_stable() {
         assert_eq!(
             SuccinctReceiptVerifierParameters::default().digest(),
-            digest!("f57f355f816d73b9c94cf5c63baa6c70a45fff10cfe3f298a9c2508dc4a06ae8")
+            digest!("fd912aa550c407ba138066aa4f6cbebbb5022639ac6260a2812f78f071934b71")
         );
     }
 

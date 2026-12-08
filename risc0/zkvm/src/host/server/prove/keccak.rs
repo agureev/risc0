@@ -19,7 +19,7 @@ use risc0_binfmt::read_sha_halfs;
 use risc0_circuit_keccak::{
     get_control_id,
     prove::{keccak_prover, zkr::get_keccak_zkr},
-    KECCAK_CONTROL_IDS,
+    KECCAK_CONTROL_IDS, KECCAK_CONTROL_ROOT,
 };
 use risc0_core::field::baby_bear::BabyBearElem;
 use risc0_zkp::core::digest::{Digest, DIGEST_SHORTS};
@@ -31,6 +31,11 @@ use crate::{
 
 /// Generate a keccak proof that has been lifted.
 pub(crate) fn prove_keccak(request: &ProveKeccakRequest) -> Result<SuccinctReceipt<Unknown>> {
+    ensure!(
+        request.control_root == KECCAK_CONTROL_ROOT,
+        "guest requests Keccak control root {}, prover supports {KECCAK_CONTROL_ROOT}",
+        request.control_root
+    );
     let zkr_input = {
         let prover = keccak_prover()?;
         let seal = prover.prove(&request.input, request.po2)?;

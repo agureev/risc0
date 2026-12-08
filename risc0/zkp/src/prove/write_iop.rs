@@ -15,14 +15,35 @@
 use alloc::vec::Vec;
 
 use risc0_core::field::{Elem, Field};
+use sha2::digest::generic_array::GenericArray;
 
 use crate::{
     core::{
-        digest::Digest,
-        hash::{Rng, RngFactory},
+        digest::{Digest, DIGEST_WORDS},
+        hash::{sha::SHA256_INIT, Rng, RngFactory},
     },
-    verify::{pow_ok, pow_seed},
+    verify::pow_seed,
 };
+
+// SHA-256 of eight raw little-endian field words and a little-endian nonce
+// fits in one block, including the SHA-256 padding and big-endian bit length.
+fn grind_nonce(seed: &[u32; DIGEST_WORDS], bits: usize) -> u32 {
+    let mut block = GenericArray::default();
+    for (slot, word) in block[..32].chunks_exact_mut(4).zip(seed) {
+        slot.copy_from_slice(&word.to_le_bytes());
+    }
+    block[36] = 0x80;
+    block[56..].copy_from_slice(&(36u64 * 8).to_be_bytes());
+    let initial = <[u32; DIGEST_WORDS]>::from(SHA256_INIT).map(u32::from_be);
+    (0..=u32::MAX)
+        .find(|nonce| {
+            block[32..36].copy_from_slice(&nonce.to_le_bytes());
+            let mut state = initial;
+            sha2::compress256(&mut state, core::slice::from_ref(&block));
+            state[0].leading_zeros() as usize >= bits
+        })
+        .expect("no proof-of-work nonce found")
+}
 
 pub struct WriteIOP<F: Field> {
     pub proof: Vec<u32>,
@@ -69,9 +90,7 @@ impl<F: Field> WriteIOP<F> {
             return;
         }
         let seed = pow_seed(self.rng.as_mut());
-        let nonce = (0..=u32::MAX)
-            .find(|&nonce| pow_ok(&seed, nonce, bits))
-            .expect("no proof-of-work nonce found");
+        let nonce = grind_nonce(&seed, bits);
         let (lo, hi) = (nonce & 0xffff, nonce >> 16);
         self.write_u32_slice(&[lo, hi]);
         self.commit(&Digest::new([lo, hi, 0, 0, 0, 0, 0, 0]));
@@ -95,15 +114,81 @@ impl<F: Field> WriteIOP<F> {
 
 #[cfg(test)]
 mod tests {
-    use risc0_core::field::baby_bear::{BabyBear, BabyBearExtElem};
+    use risc0_core::field::{
+        baby_bear::{BabyBear, BabyBearExtElem},
+        Elem as _,
+    };
 
     use super::WriteIOP;
     use crate::{
-        core::hash::{poseidon2::Poseidon2HashSuite, HashSuite},
+        core::{
+            digest::Digest,
+            hash::{
+                poseidon2::Poseidon2HashSuite,
+                sha::{Impl, Sha256},
+                HashSuite,
+            },
+        },
         verify::{pow_ok, pow_seed, ReadIOP, VerificationError},
     };
 
     const BITS: usize = 8;
+
+    #[test]
+    fn poseidon2_sha256_transcript_vector() {
+        // Reference: Zirgen v3.1.0 Poseidon2Rng and Python hashlib.sha256.
+        let suite = Poseidon2HashSuite::new_suite();
+        let commitment = Digest::new([1, 2, 3, 4, 5, 6, 7, 8]);
+        let halves = [24830, 13];
+        let mut rng = suite.rng.new_rng();
+        rng.mix(&commitment);
+        let seed = pow_seed(rng.as_mut());
+        assert_eq!(
+            seed,
+            [
+                680270588, 934637837, 1308822563, 137722446, 398290080, 1746087310, 1096426124,
+                1999312672,
+            ]
+        );
+        let nonce = halves[0] | halves[1] << 16;
+        let bytes: Vec<u8> = seed
+            .into_iter()
+            .chain([nonce])
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        assert_eq!(
+            hex::encode(Impl::hash_bytes(&bytes).as_bytes()),
+            "000005561b8d4a1da82f5fafaa9615cbc14f5f14fb17f5ba7db72bb1ccc4142c"
+        );
+        let mut writer = WriteIOP::new(suite.rng.as_ref());
+        writer.commit(&commitment);
+        writer.grind(20);
+        assert_eq!(writer.proof, halves);
+        let mut reader = ReadIOP::new(&halves, suite.rng.as_ref());
+        reader.commit(&commitment);
+        reader.verify_pow(20).unwrap();
+        reader.verify_complete().unwrap();
+        let next = reader.random_ext_elem();
+        assert_eq!(
+            next.to_u32_words(),
+            [1939072093, 435284316, 614264803, 1509554673]
+        );
+        assert_eq!(writer.random_ext_elem(), next);
+    }
+
+    #[test]
+    fn zero_difficulty_leaves_transcript_untouched() {
+        let suite = Poseidon2HashSuite::new_suite();
+        let mut writer = WriteIOP::new(suite.rng.as_ref());
+        let mut reader = ReadIOP::new(&[], suite.rng.as_ref());
+        writer.grind(0);
+        reader.verify_pow(0).unwrap();
+        assert!(writer.proof.is_empty());
+        reader.verify_complete().unwrap();
+        let next = suite.rng.new_rng().random_ext_elem();
+        assert_eq!(writer.random_ext_elem(), next);
+        assert_eq!(reader.random_ext_elem(), next);
+    }
 
     fn nonces(suite: &HashSuite<BabyBear>, valid: bool) -> impl Iterator<Item = [u32; 2]> {
         let seed = pow_seed(suite.rng.new_rng().as_mut());

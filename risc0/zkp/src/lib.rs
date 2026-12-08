@@ -37,19 +37,21 @@ pub const MIN_CYCLES: usize = 1 << MIN_CYCLES_PO2; // 8K
 pub const MAX_CYCLES_PO2: usize = 24;
 pub const MAX_CYCLES: usize = 1 << MAX_CYCLES_PO2; // 16M
 
-/// 118 FRI queries and GRIND_QUERY_BITS of grinding are sized for a target of 100 bits of
-/// proven soundness in the unique-decoding regime.
-pub const QUERIES: usize = 118;
+/// Trace height for recursion proofs consumed by the LEZ lift, join and resolve predicates.
+pub const RECURSION_PO2: usize = 20;
+
+/// FRI openings in the LEZ transcript. See `risc0/zkp/src/docs/lez-security.md`.
+pub const QUERIES: usize = 136;
 /// Proof-of-work bits ground before the lookup mix is drawn.
-pub const GRIND_LOOKUP_BITS: usize = 9;
+pub const GRIND_LOOKUP_BITS: usize = 16;
 /// Proof-of-work bits ground before the constraint mix is drawn.
 pub const GRIND_POLY_MIX_BITS: usize = 0;
 /// Proof-of-work bits ground before the DEEP query point is drawn.
-pub const GRIND_DEEP_BITS: usize = 4;
+pub const GRIND_DEEP_BITS: usize = 13;
 /// Proof-of-work bits ground before the FRI batching mix is drawn.
-pub const GRIND_FRI_MIX_BITS: usize = 11;
+pub const GRIND_FRI_MIX_BITS: usize = 20;
 /// Proof-of-work bits ground before each FRI fold mix is drawn.
-pub const GRIND_FRI_FOLD_BITS: usize = 2;
+pub const GRIND_FRI_FOLD_BITS: usize = 10;
 /// Proof-of-work bits ground before the FRI query positions are drawn.
 pub const GRIND_QUERY_BITS: usize = 20;
 pub const ZK_CYCLES: usize = 1024; // TODO: Ideally we'd compute ZK_CYCLES programmatically

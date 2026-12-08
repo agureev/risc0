@@ -18,7 +18,10 @@ use std::{
 };
 
 use clap::Parser;
-use liblzma::write::XzEncoder;
+use liblzma::{
+    stream::{Check, Filters, LzmaOptions, Stream},
+    write::XzEncoder,
+};
 
 const XZ_COMPRESS_LEVEL: u32 = 9;
 
@@ -67,20 +70,23 @@ fn file_name(path: &Path) -> &str {
 fn create_tar_xz(tar_xz_parent: &Path, files: &[&PathBuf]) {
     let dst = tar_xz_parent.join("zkrs.tar.xz");
     tracing::info!("Writing {} zkrs to {}", files.len(), dst.display());
-    let mut tar = tar::Builder::new(XzEncoder::new(
-        File::create(&dst).unwrap(),
-        XZ_COMPRESS_LEVEL,
-    ));
+    // Adjacent recursion instructions have 23 u32 control columns. XZ's
+    // reversible delta filter compares bytes in the same column in adjacent rows.
+    const ROW_BYTES: u8 = 23 * 4;
+    let mut filters = Filters::new();
+    filters.delta_properties(&[ROW_BYTES - 1]).unwrap();
+    filters.lzma2(&LzmaOptions::new_preset(XZ_COMPRESS_LEVEL).unwrap());
+    let stream = Stream::new_stream_encoder(&filters, Check::Crc64).unwrap();
+    let mut tar = tar::Builder::new(XzEncoder::new_stream(File::create(&dst).unwrap(), stream));
     for file in files {
-        let data = std::fs::read(file).unwrap();
+        let data = File::open(file).unwrap();
         // Fixed metadata so that packing the same zkrs gives the same bytes.
         let mut header = tar::Header::new_gnu();
-        header.set_size(data.len() as u64);
+        header.set_size(data.metadata().unwrap().len());
         header.set_mode(0o644);
         header.set_mtime(0);
         header.set_cksum();
-        tar.append_data(&mut header, file_name(file), &data[..])
-            .unwrap();
+        tar.append_data(&mut header, file_name(file), data).unwrap();
     }
     tar.into_inner().unwrap().finish().unwrap();
 }

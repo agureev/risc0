@@ -117,7 +117,7 @@ impl fmt::Display for ProtocolInfo {
 ///
 /// NOTE: This string should be bumped with every change to the proof system, as defined by a
 /// change to checks applied by the verifier.
-pub const PROOF_SYSTEM_INFO: ProtocolInfo = ProtocolInfo(*b"RISC0_STARK:lez1");
+pub const PROOF_SYSTEM_INFO: ProtocolInfo = ProtocolInfo(*b"RISC0_STARK:lez2");
 
 pub trait CircuitInfo {
     const CIRCUIT_INFO: ProtocolInfo;
@@ -167,11 +167,7 @@ struct PolyExtExecutor<'a, F: Field> {
     fp_expected: usize,
     mix_expected: usize,
     fp_vars: Vec<F::ExtElem>,
-    #[cfg(feature = "circuit_debug")]
-    fp_index: Vec<usize>,
     mix_vars: Vec<MixState<F::ExtElem>>,
-    #[cfg(feature = "circuit_debug")]
-    mix_index: Vec<usize>,
 }
 
 impl<'a, F: Field> PolyExtExecutor<'a, F> {
@@ -183,11 +179,7 @@ impl<'a, F: Field> PolyExtExecutor<'a, F> {
             fp_expected,
             mix_expected,
             fp_vars: Vec::with_capacity(fp_expected),
-            #[cfg(feature = "circuit_debug")]
-            fp_index: Vec::with_capacity(fp_expected),
             mix_vars: Vec::with_capacity(mix_expected),
-            #[cfg(feature = "circuit_debug")]
-            mix_index: Vec::with_capacity(mix_expected),
         }
     }
 
@@ -197,8 +189,8 @@ impl<'a, F: Field> PolyExtExecutor<'a, F> {
         u: &[F::ExtElem],
         args: &[&[F::Elem]],
     ) -> MixState<F::ExtElem> {
-        for (idx, op) in self.def.block.iter().enumerate() {
-            self.step(idx, op, mix, u, args);
+        for op in self.def.block {
+            self.step(op, mix, u, args);
         }
         assert_eq!(
             self.fp_vars.len(),
@@ -211,77 +203,7 @@ impl<'a, F: Field> PolyExtExecutor<'a, F> {
             "Miscalculated capacity for mix_vars"
         );
 
-        #[cfg(feature = "circuit_debug")]
-        self.debug(self.def.ret);
-
         self.mix_vars[self.def.ret]
-    }
-
-    #[cfg(feature = "circuit_debug")]
-    fn debug(&mut self, next: Var) {
-        let op_index = self.mix_index[next];
-        let op = &self.def.block[op_index];
-        tracing::debug!("chain: [m:{next}] {op:?}");
-        match op {
-            PolyExtStep::True => {
-                tracing::debug!("PolyExtStep::True");
-            }
-            PolyExtStep::AndEqz(chain, inner) => {
-                let inner_val = self.fp_vars[*inner];
-                // inner should be zero
-                if inner_val != F::ExtElem::ZERO {
-                    // this is the first expression that is broken
-                    tracing::debug!("expr: {}", self.debug_expr(*inner));
-                    let inner_idx = self.fp_index[*inner];
-                    let op = &self.def.block[inner_idx];
-                    panic!("eqz failure: [f:{}] {op:?}", *inner);
-                }
-                self.debug(*chain);
-            }
-            PolyExtStep::AndCond(chain, cond, inner) => {
-                let cond = self.fp_vars[*cond];
-                if cond != F::ExtElem::ZERO {
-                    tracing::debug!("true conditional");
-                    // conditional is true
-                    let inner_val = self.fp_vars[*inner];
-                    // inner should be zero
-                    if inner_val != F::ExtElem::ZERO {
-                        tracing::debug!("inner != 0");
-                        // follow inner to find out where it went bad
-                        self.debug(*inner);
-                    } else {
-                        // follow chain
-                        self.debug(*chain)
-                    }
-                } else {
-                    // conditional is false, follow chain
-                    self.debug(*chain)
-                }
-            }
-            _ => unreachable!(),
-        }
-    }
-
-    #[cfg(feature = "circuit_debug")]
-    fn debug_expr(&self, next: Var) -> String {
-        let op_index = self.fp_index[next];
-        let op = &self.def.block[op_index];
-        match op {
-            PolyExtStep::Const(x) => format!("{x:?}"),
-            PolyExtStep::ConstExt(x0, x1, x2, x3) => format!("({x0:?}, {x1:?}, {x2:?}, {x3:?})"),
-            PolyExtStep::Get(x) => format!("Get({x})"),
-            PolyExtStep::GetGlobal(arg, x) => format!("GetGlobal({arg}, {x})"),
-            PolyExtStep::Add(x, y) => {
-                format!("({} + {})", self.debug_expr(*x), self.debug_expr(*y))
-            }
-            PolyExtStep::Sub(x, y) => {
-                format!("({} - {})", self.debug_expr(*x), self.debug_expr(*y))
-            }
-            PolyExtStep::Mul(x, y) => {
-                format!("({} * {})", self.debug_expr(*x), self.debug_expr(*y))
-            }
-            _ => String::new(),
-        }
     }
 
     fn fp_index(&self) -> usize {
@@ -292,31 +214,12 @@ impl<'a, F: Field> PolyExtExecutor<'a, F> {
         self.mix_vars.len()
     }
 
-    fn push_fp(&mut self, _idx: usize, val: F::ExtElem) {
-        #[cfg(feature = "circuit_debug")]
-        self.fp_index.push(_idx);
-        self.fp_vars.push(val);
-    }
-
-    fn push_mix(&mut self, _idx: usize, mix: MixState<F::ExtElem>) {
-        #[cfg(feature = "circuit_debug")]
-        self.mix_index.push(_idx);
-        self.mix_vars.push(mix);
-    }
-
-    fn step(
-        &mut self,
-        idx: usize,
-        op: &PolyExtStep,
-        mix: &F::ExtElem,
-        u: &[F::ExtElem],
-        args: &[&[F::Elem]],
-    ) {
+    fn step(&mut self, op: &PolyExtStep, mix: &F::ExtElem, u: &[F::ExtElem], args: &[&[F::Elem]]) {
         match op {
             PolyExtStep::Const(value) => {
                 let val = F::Elem::from_u64(*value as u64);
                 trace_if_enabled!("[f:{}] {op:?} -> {val:?}", self.fp_index());
-                self.push_fp(idx, val.into());
+                self.fp_vars.push(val.into());
             }
             PolyExtStep::ConstExt(x0, x1, x2, x3) => {
                 let val = F::ExtElem::from_subelems([
@@ -326,32 +229,32 @@ impl<'a, F: Field> PolyExtExecutor<'a, F> {
                     F::Elem::from_u64(*x3 as u64),
                 ]);
                 trace_if_enabled!("[f:{}] {op:?} -> {val:?}", self.fp_index());
-                self.push_fp(idx, val);
+                self.fp_vars.push(val);
             }
             PolyExtStep::Get(tap) => {
                 let val = u[*tap];
                 trace_if_enabled!("[f:{}] {op:?} -> {val:?}", self.fp_index());
-                self.push_fp(idx, val);
+                self.fp_vars.push(val);
             }
             PolyExtStep::GetGlobal(base, offset) => {
                 let val = F::ExtElem::from_subfield(&args[*base][*offset]);
                 trace_if_enabled!("[f:{}] {op:?} -> {val:?}", self.fp_index());
-                self.push_fp(idx, val);
+                self.fp_vars.push(val);
             }
             PolyExtStep::Add(x1, x2) => {
                 let val = self.fp_vars[*x1] + self.fp_vars[*x2];
                 trace_if_enabled!("[f:{}] {op:?} -> {val:?}", self.fp_index());
-                self.push_fp(idx, val);
+                self.fp_vars.push(val);
             }
             PolyExtStep::Sub(x1, x2) => {
                 let val = self.fp_vars[*x1] - self.fp_vars[*x2];
                 trace_if_enabled!("[f:{}] {op:?} -> {val:?}", self.fp_index());
-                self.push_fp(idx, val);
+                self.fp_vars.push(val);
             }
             PolyExtStep::Mul(x1, x2) => {
                 let val = self.fp_vars[*x1] * self.fp_vars[*x2];
                 trace_if_enabled!("[f:{}] {op:?} -> {val:?}", self.fp_index());
-                self.push_fp(idx, val);
+                self.fp_vars.push(val);
             }
             PolyExtStep::True => {
                 let mix_val = MixState {
@@ -359,7 +262,7 @@ impl<'a, F: Field> PolyExtExecutor<'a, F> {
                     mul: F::ExtElem::ONE,
                 };
                 trace_if_enabled!("[m:{}] {op:?}", self.mix_index());
-                self.push_mix(idx, mix_val);
+                self.mix_vars.push(mix_val);
             }
             PolyExtStep::AndEqz(chain, inner) => {
                 let chain = self.mix_vars[*chain];
@@ -369,7 +272,7 @@ impl<'a, F: Field> PolyExtExecutor<'a, F> {
                     mul: chain.mul * *mix,
                 };
                 trace_if_enabled!("[m:{}] {op:?}, inner: {inner:?}", self.mix_index());
-                self.push_mix(idx, mix_val);
+                self.mix_vars.push(mix_val);
             }
             PolyExtStep::AndCond(chain, cond, inner) => {
                 let chain = self.mix_vars[*chain];
@@ -385,7 +288,7 @@ impl<'a, F: Field> PolyExtExecutor<'a, F> {
                     cond != F::ExtElem::ZERO,
                     inner.tot != F::ExtElem::ZERO,
                 );
-                self.push_mix(idx, mix_val);
+                self.mix_vars.push(mix_val);
             }
         }
     }

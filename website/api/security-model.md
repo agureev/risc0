@@ -1,5 +1,7 @@
 # Cryptographic Security Model
 
+The LEZ fork changes the STARK transcript, recursion programs and verifier parameters. Its 100-bit target applies to the node's succinct private-transaction receipt. The fork's analysis in `risc0/zkp/src/docs/lez-security.md` records the assumptions behind the numerical estimate and the open soundness and witness-hiding arguments. The audit dates and on-chain figures below describe the upstream release.
+
 RISC Zero is proud to offer an end-to-end solution for verifiable computation.
 Users can generate proofs for correct execution of software code using the [RISC Zero zkVM],
 and they can verify those proofs on-chain using our permissionless [verifier contract] on Ethereum networks such as Sepolia.

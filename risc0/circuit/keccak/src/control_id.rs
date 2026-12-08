@@ -18,12 +18,12 @@ use risc0_zkp::core::digest::Digest;
 use risc0_zkp::digest;
 
 pub const KECCAK_CONTROL_IDS: &[Digest] = &[
-    digest!("92631f2b8dc9431cb2abdc1e82ac2e30deaf086a36e51e4aa60ad0516bf5b748"), // keccak_lift po2=14
-    digest!("cacefc600b59de2dbb280764f448dc2b6c6fb557fb05800aedd66237b2838c60"), // keccak_lift po2=15
-    digest!("8120201571ad74095087207325b3251d97b3d3391e897922a6cf2f3f3693e850"), // keccak_lift po2=16
-    digest!("1211351795b7710d6b936e50a5ecc51ae556b07385dc854539b7da2732dba16f"), // keccak_lift po2=17
-    digest!("41db96728251e1740ee3471a400f2a3ce6108d0f889ecd5094005577f8502a34"), // keccak_lift po2=18
+    digest!("84dbcb5a0f179b6abb67464aa645460e198c1c4c76db2102cf944136be454317"), // keccak_lift po2=14
+    digest!("f4f3326357129464c83c6f14a42afd638cc3a15f931e4f5ca57fdd1a54732f42"), // keccak_lift po2=15
+    digest!("f1e777295d88c902db78e8215107d250a922335b15dc0e755152a827977da41a"), // keccak_lift po2=16
+    digest!("bdd49452faa8a775956cce33d4e2ba16fee13d5b000b31574f903a445b3ddb1d"), // keccak_lift po2=17
+    digest!("a447004c1398d37796a7e2144255a60e3de3b94991ef0f4b04cf93161b7a0b69"), // keccak_lift po2=18
 ];
 
 pub const KECCAK_CONTROL_ROOT: Digest =
-    digest!("abd93866a6878528f29ffc6ea6d9e428cc9ad020a540dd11f1d45e5e9bb6db71");
+    digest!("20450f2820f4f66ca6a60a27e38bcd08a373381ec180d246439cc148fe2eee10");

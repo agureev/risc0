@@ -14,7 +14,7 @@
 
 use std::fmt::Write;
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use num_bigint::BigUint;
 use num_traits::Num;
 use risc0_core::field::baby_bear::BabyBearElem;
@@ -30,8 +30,16 @@ use super::seal_format::{IopType, K_SEAL_ELEMS, K_SEAL_TYPES, K_SEAL_WORDS};
 pub fn to_json(seal_bytes: &[u8]) -> Result<String> {
     let mut json = String::new();
 
-    let mut iop = vec![0u32; K_SEAL_WORDS];
-    iop.copy_from_slice(bytemuck::cast_slice(seal_bytes));
+    ensure!(
+        seal_bytes.len() == K_SEAL_WORDS * 4,
+        "Groth16 witness expects {} seal bytes, received {}",
+        K_SEAL_WORDS * 4,
+        seal_bytes.len(),
+    );
+    let iop: Vec<_> = seal_bytes
+        .chunks_exact(4)
+        .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+        .collect();
 
     writeln!(json, "{{\n  \"iop\" : [")?;
 

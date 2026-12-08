@@ -29,14 +29,14 @@ use crate::{
 
 /// Draws the seed a proof-of-work nonce is ground against.
 pub(crate) fn pow_seed<F: Field>(rng: &mut dyn Rng<F>) -> [u32; DIGEST_WORDS] {
-    core::array::from_fn(|_| rng.random_elem().to_u32_words()[0])
+    core::array::from_fn(|_| F::Elem::as_u32_slice(core::slice::from_ref(&rng.random_elem()))[0])
 }
 
 /// Whether SHA-256(seed ‖ nonce) starts with `bits` zero bits.
 pub(crate) fn pow_ok(seed: &[u32; DIGEST_WORDS], nonce: u32, bits: usize) -> bool {
     let mut input = [0; DIGEST_WORDS + 1];
-    input[..DIGEST_WORDS].copy_from_slice(seed);
-    input[DIGEST_WORDS] = nonce;
+    input[..DIGEST_WORDS].copy_from_slice(&seed.map(u32::to_le));
+    input[DIGEST_WORDS] = nonce.to_le();
     let digest = Impl::hash_words(&input);
     let head = u32::from_be_bytes(digest.as_bytes()[..4].try_into().unwrap());
     head.leading_zeros() as usize >= bits
