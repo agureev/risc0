@@ -398,7 +398,7 @@ mod keccak_po2 {
 
     impl CoprocessorCallback for Coprocessor {
         fn prove_keccak(&mut self, proof_request: ProveKeccakRequest) -> Result<()> {
-            assert_eq!(proof_request.po2, KECCAK_TEST_PO2 as usize);
+            assert_eq!(proof_request.po2, 14);
             let client = TestClient::new();
             let receipt = client.prove_keccak(proof_request);
             self.receipt = Some(receipt);

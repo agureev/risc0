@@ -15,7 +15,7 @@
 use crate::host::client::env::ProveKeccakRequest;
 use anyhow::{bail, Result};
 use risc0_binfmt::ByteAddr;
-use risc0_circuit_keccak::{max_keccak_inputs, KeccakState, KECCAK_DEFAULT_PO2};
+use risc0_circuit_keccak::{max_keccak_inputs, KeccakState, KECCAK_DEFAULT_PO2, KECCAK_PO2_RANGE};
 use risc0_circuit_rv32im::execute::MAX_IO_BYTES;
 use risc0_zkvm_platform::syscall::{
     keccak_mode::{KECCAK_PERMUTE, KECCAK_PROVE},
@@ -105,11 +105,15 @@ impl SysKeccak {
         let claim = ctx.load_digest_from_register(REG_A4)?;
         let control_root = ctx.load_digest_from_register(REG_A5)?;
 
+        let po2 = (*KECCAK_PO2_RANGE.start()..self.max_po2)
+            .find(|&po2| max_keccak_inputs(po2) >= self.inputs.len())
+            .unwrap_or(self.max_po2);
+
         let proof_request = ProveKeccakRequest {
             claim_digest: claim,
             control_root,
             input: self.inputs.clone(),
-            po2: self.max_po2,
+            po2,
         };
 
         if let Some(coprocessor) = &ctx.syscall_table().coprocessor {
@@ -123,7 +127,7 @@ impl SysKeccak {
 
         let metric = &mut ctx.syscall_table().metrics.borrow_mut()[SyscallKind::ProveKeccak];
         metric.count += 1;
-        metric.size += 1 << self.max_po2 as u64;
+        metric.size += 1 << po2 as u64;
 
         // reset
         self.inputs.clear();
