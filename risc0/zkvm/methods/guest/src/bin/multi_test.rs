@@ -219,6 +219,14 @@ fn main() {
                 env::verify(image_id, &journal).unwrap();
             }
         }
+        MultiTestSpec::SysVerifyAndKeccak(pairs) => {
+            for (image_id, journal) in pairs.into_iter() {
+                env::verify(image_id, &journal).unwrap();
+            }
+            let mut state = KeccakState::default();
+            env::risc0_keccak_update(&mut state);
+            assert_eq!(state, KECCAK_UPDATE);
+        }
         MultiTestSpec::SysVerifyIntegrity { claim_words } => {
             let claim: ReceiptClaim = risc0_zkvm::serde::from_slice(&claim_words).unwrap();
             // NOTE: This panic string is used in a test.

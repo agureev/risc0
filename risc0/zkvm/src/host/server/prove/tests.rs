@@ -16,20 +16,30 @@ use std::sync::OnceLock;
 
 use anyhow::Result;
 use risc0_binfmt::{MemoryImage, PovwJobId, PovwLogId, PovwNonce};
+use risc0_circuit_keccak::KECCAK_CONTROL_ROOT;
+use risc0_circuit_recursion::control_id::WRAP_CONTROL_ID;
 use risc0_circuit_rv32im::TerminateState;
 use risc0_zkp::{core::digest::Digest, verify::VerificationError};
 use risc0_zkvm_methods::{multi_test::MultiTestSpec, MULTI_TEST_ELF, MULTI_TEST_ID};
 use risc0_zkvm_platform::{memory, WORD_SIZE};
 use rstest::rstest;
 
-use super::get_prover_server;
+use super::{
+    get_prover_server,
+    prover_impl::{keccak_step, KeccakStep},
+};
 use crate::{
-    host::server::{exec::executor::ExecutorImpl, testutils},
+    host::{
+        client::prove::ensure_wrapped_compression,
+        server::{exec::executor::ExecutorImpl, testutils},
+    },
     recursion::prove::zkr,
     serde::{from_slice, to_vec},
     sha::Digestible,
-    ExecutorEnv, ExitCode, InnerReceipt, ProveInfo, ProverOpts, Receipt, ReceiptKind, Session,
-    SimpleSegmentRef, SuccinctReceiptVerifierParameters, VerifierContext,
+    Assumption, AssumptionReceipt, ExecutorEnv, ExitCode, ExternalProver, FakeReceipt,
+    Groth16Receipt, InnerAssumptionReceipt, InnerReceipt, MaybePruned, ProveInfo,
+    ProveKeccakRequest, Prover, ProverOpts, Receipt, ReceiptKind, Session, SimpleSegmentRef,
+    SuccinctReceiptVerifierParameters, VerifierContext,
 };
 
 #[allow(dead_code)]
@@ -108,6 +118,302 @@ fn keccak_union() {
         .unwrap()
         .prove(env, MULTI_TEST_ELF)
         .unwrap();
+}
+
+fn prove_wrapped(spec: &MultiTestSpec) -> Receipt {
+    let env = ExecutorEnv::builder().write(spec).unwrap().build().unwrap();
+    let opts = ProverOpts::succinct().with_wrap(true);
+    let receipt = get_prover_server(&opts)
+        .unwrap()
+        .prove(env, MULTI_TEST_ELF)
+        .unwrap()
+        .receipt;
+    receipt.verify(MULTI_TEST_ID).unwrap();
+    receipt
+}
+
+#[test_log::test]
+fn wrap_ends_a_keccak_receipt_in_the_wrap_program() {
+    let receipt = prove_wrapped(&MultiTestSpec::KeccakUpdate);
+    assert_eq!(
+        receipt.inner.succinct().unwrap().control_id,
+        WRAP_CONTROL_ID
+    );
+}
+
+#[test_log::test]
+fn wrap_ends_a_receipt_without_keccak_in_the_wrap_program() {
+    let receipt = prove_wrapped(&MultiTestSpec::DoNothing);
+    assert_eq!(
+        receipt.inner.succinct().unwrap().control_id,
+        WRAP_CONTROL_ID
+    );
+}
+
+#[test_log::test]
+fn wrap_refuses_a_receipt_under_another_root() {
+    let mut inner = prove_nothing_succinct()
+        .receipt
+        .inner
+        .succinct()
+        .unwrap()
+        .clone();
+    inner.control_inclusion_proof.index ^= 1;
+    let err = crate::recursion::prove::wrap(&inner).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("receipt is not under the default control root"),
+        "{err}"
+    );
+}
+
+fn keccak_request(claim: Digest) -> ProveKeccakRequest {
+    ProveKeccakRequest {
+        claim_digest: claim,
+        po2: 14,
+        control_root: KECCAK_CONTROL_ROOT,
+        input: Vec::new(),
+    }
+}
+
+fn unresolved(claim: Digest, control_root: Digest) -> (Assumption, AssumptionReceipt) {
+    let assumption = Assumption {
+        claim,
+        control_root,
+    };
+    (
+        assumption.clone(),
+        AssumptionReceipt::Unresolved(assumption),
+    )
+}
+
+fn step_of(
+    requests: &[ProveKeccakRequest],
+    assumptions: &[(Assumption, AssumptionReceipt)],
+    segment_po2s: &[usize],
+) -> Option<KeccakStep> {
+    keccak_step(requests, assumptions, segment_po2s).map(|(_, step)| step)
+}
+
+#[test]
+fn wrap_resolves_a_lone_keccak_batch_at_the_head_first() {
+    let keccak = Digest::new([1; 8]);
+    let requests = [keccak_request(keccak)];
+    let head = unresolved(keccak, KECCAK_CONTROL_ROOT);
+    let program = unresolved(Digest::new([2; 8]), Digest::new([3; 8]));
+
+    for po2 in [20, 21] {
+        assert_eq!(
+            step_of(&requests, std::slice::from_ref(&head), &[po2]),
+            Some(KeccakStep::LiftKeccak)
+        );
+    }
+    assert_eq!(
+        step_of(&requests, &[head.clone(), program.clone()], &[21]),
+        Some(KeccakStep::LiftKeccak)
+    );
+    for po2s in [&[19][..], &[22], &[21, 21]] {
+        assert_eq!(
+            step_of(&requests, &[head.clone(), program.clone()], po2s),
+            Some(KeccakStep::ResolveKeccak)
+        );
+    }
+}
+
+#[test]
+fn wrap_takes_the_standard_path_unless_a_lone_keccak_batch_heads_the_assumptions() {
+    let keccak = Digest::new([1; 8]);
+    let requests = [keccak_request(keccak)];
+    let head = unresolved(keccak, KECCAK_CONTROL_ROOT);
+    let program = unresolved(Digest::new([2; 8]), Digest::new([3; 8]));
+    let proven = AssumptionReceipt::Proven(InnerAssumptionReceipt::Fake(FakeReceipt::new(
+        MaybePruned::Pruned(keccak),
+    )));
+    let two_batches = [keccak_request(keccak), keccak_request(Digest::new([4; 8]))];
+
+    assert_eq!(step_of(&requests, &[program, head.clone()], &[21]), None);
+    assert_eq!(step_of(&requests, &[], &[21]), None);
+    assert_eq!(
+        step_of(&two_batches, std::slice::from_ref(&head), &[21]),
+        None
+    );
+    let other_root = unresolved(keccak, Digest::new([3; 8]));
+    assert_eq!(step_of(&requests, &[other_root], &[21]), None);
+    assert_eq!(
+        step_of(&requests, &[head.clone(), head.clone()], &[21]),
+        None
+    );
+    assert_eq!(step_of(&requests, &[(head.0, proven)], &[21]), None);
+}
+
+#[test_log::test]
+fn compress_ends_a_composite_receipt_in_the_wrap_program() {
+    let opts = ProverOpts::succinct().with_wrap(true);
+    let receipt = get_prover_server(&opts)
+        .unwrap()
+        .compress(&opts, &prove_nothing_composite().receipt)
+        .unwrap();
+    receipt.verify(MULTI_TEST_ID).unwrap();
+    assert_eq!(
+        receipt.inner.succinct().unwrap().control_id,
+        WRAP_CONTROL_ID
+    );
+}
+
+#[test_log::test]
+fn compress_ends_a_succinct_receipt_in_the_wrap_program() {
+    let opts = ProverOpts::succinct().with_wrap(true);
+    let receipt = get_prover_server(&opts)
+        .unwrap()
+        .compress(&opts, &prove_nothing_succinct().receipt)
+        .unwrap();
+    receipt.verify(MULTI_TEST_ID).unwrap();
+    assert_eq!(
+        receipt.inner.succinct().unwrap().control_id,
+        WRAP_CONTROL_ID
+    );
+}
+
+#[test_log::test]
+fn compress_keeps_a_wrapped_receipt() {
+    let wrapped = prove_wrapped(&MultiTestSpec::DoNothing);
+    let mut pruned = wrapped.clone();
+    let InnerReceipt::Succinct(inner) = &mut pruned.inner else {
+        unreachable!()
+    };
+    inner.claim = MaybePruned::Pruned(inner.claim.digest());
+    let opts = ProverOpts::succinct().with_wrap(true);
+    let prover = get_prover_server(&opts).unwrap();
+    for receipt in [&wrapped, &pruned] {
+        let compressed = prover.compress(&opts, receipt).unwrap();
+        assert_eq!(
+            compressed.inner.succinct().unwrap().seal,
+            wrapped.inner.succinct().unwrap().seal
+        );
+    }
+}
+
+#[test_log::test]
+fn compress_refuses_a_wrapped_receipt_with_another_journal() {
+    let mut receipt = prove_wrapped(&MultiTestSpec::DoNothing);
+    receipt.journal.bytes.push(0);
+    let opts = ProverOpts::succinct().with_wrap(true);
+    let err = get_prover_server(&opts)
+        .unwrap()
+        .compress(&opts, &receipt)
+        .unwrap_err();
+    assert!(matches!(
+        err.downcast_ref::<VerificationError>(),
+        Some(VerificationError::JournalDigestMismatch)
+    ));
+}
+
+#[test]
+fn the_wrap_refuses_other_verifier_contexts() {
+    let opts = ProverOpts::succinct().with_wrap(true);
+    let other_root = VerifierContext::default().with_succinct_verifier_parameters(
+        SuccinctReceiptVerifierParameters {
+            control_root: Digest::ZERO,
+            ..Default::default()
+        },
+    );
+    let mut no_poseidon2 = VerifierContext::default();
+    no_poseidon2.suites.remove("poseidon2");
+    let env = || {
+        ExecutorEnv::builder()
+            .write(&MultiTestSpec::DoNothing)
+            .unwrap()
+            .build()
+            .unwrap()
+    };
+    for (ctx, reason) in [
+        (
+            other_root,
+            "the wrap needs the default succinct verifier parameters",
+        ),
+        (no_poseidon2, "the wrap needs the Poseidon2 hash suite"),
+    ] {
+        let external = ExternalProver::new("r0vm", "/nonexistent/r0vm")
+            .prove_with_ctx(env(), &ctx, MULTI_TEST_ELF, &opts)
+            .unwrap_err();
+        let local = get_prover_server(&opts)
+            .unwrap()
+            .prove_with_ctx(env(), &ctx, MULTI_TEST_ELF)
+            .unwrap_err();
+        for err in [external, local] {
+            assert_eq!(err.to_string(), reason);
+        }
+    }
+}
+
+fn fake_receipt() -> Receipt {
+    Receipt::new(
+        InnerReceipt::Fake(FakeReceipt::new(MaybePruned::Pruned(Digest::ZERO))),
+        Vec::new(),
+    )
+}
+
+#[test]
+fn wrapped_compression_keeps_the_claim_and_journal() {
+    let other_journal = Receipt::new(
+        InnerReceipt::Fake(FakeReceipt::new(MaybePruned::Pruned(Digest::ZERO))),
+        vec![1],
+    );
+    let other_claim = Receipt::new(
+        InnerReceipt::Fake(FakeReceipt::new(MaybePruned::Pruned(Digest::new([1; 8])))),
+        Vec::new(),
+    );
+    for input in [other_journal, other_claim] {
+        let err = ensure_wrapped_compression(&fake_receipt(), &input, true).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "the wrap changed the receipt's claim or journal"
+        );
+    }
+}
+
+#[test]
+fn compress_refuses_the_wrap_for_other_receipt_kinds() {
+    let opts = ProverOpts::groth16().with_wrap(true);
+    let err = get_prover_server(&opts)
+        .unwrap()
+        .compress(&opts, &fake_receipt())
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "the wrap applies only to succinct receipts"
+    );
+
+    let groth16 = Receipt::new(
+        InnerReceipt::Groth16(Groth16Receipt::new(
+            Vec::new(),
+            MaybePruned::Pruned(Digest::ZERO),
+            Digest::ZERO,
+        )),
+        Vec::new(),
+    );
+    let opts = ProverOpts::succinct().with_wrap(true);
+    let err = get_prover_server(&opts)
+        .unwrap()
+        .compress(&opts, &groth16)
+        .unwrap_err();
+    assert_eq!(err.to_string(), "a Groth16 receipt cannot be wrapped");
+}
+
+#[cfg(feature = "bonsai")]
+#[test]
+fn bonsai_refuses_the_wrap() {
+    use crate::{BonsaiProver, Prover as _};
+
+    let opts = ProverOpts::succinct().with_wrap(true);
+    let prover = BonsaiProver::new("bonsai");
+    let ctx = VerifierContext::default();
+    let err = prover
+        .prove_with_ctx(ExecutorEnv::default(), &ctx, MULTI_TEST_ELF, &opts)
+        .unwrap_err();
+    assert_eq!(err.to_string(), "Bonsai does not support the wrap");
+    let err = prover.compress(&opts, &fake_receipt()).unwrap_err();
+    assert_eq!(err.to_string(), "Bonsai does not support the wrap");
 }
 
 #[test_log::test]
@@ -778,6 +1084,31 @@ mod sys_verify {
             .build()
             .unwrap();
         assert!(prove_elf(env, MULTI_TEST_ELF).is_err());
+    }
+
+    #[test_log::test]
+    fn wrap_resolves_keccak_and_then_a_composed_receipt() {
+        let spec = MultiTestSpec::SysVerifyAndKeccak(vec![(
+            HELLO_COMMIT_ID.into(),
+            hello_commit_receipt().journal.bytes.clone(),
+        )]);
+        let env = ExecutorEnv::builder()
+            .write(&spec)
+            .unwrap()
+            .add_assumption(hello_commit_receipt().clone())
+            .build()
+            .unwrap();
+        let opts = ProverOpts::succinct().with_wrap(true);
+        let receipt = get_prover_server(&opts)
+            .unwrap()
+            .prove(env, MULTI_TEST_ELF)
+            .unwrap()
+            .receipt;
+        receipt.verify(MULTI_TEST_ID).unwrap();
+        assert_eq!(
+            receipt.inner.succinct().unwrap().control_id,
+            WRAP_CONTROL_ID
+        );
     }
 
     #[test_log::test]

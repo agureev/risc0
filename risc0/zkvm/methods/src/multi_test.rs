@@ -111,6 +111,7 @@ pub enum MultiTestSpec {
         pos_and_len: Vec<(u32, u32)>,
     },
     SysVerify(Vec<(Digest, Vec<u8>)>),
+    SysVerifyAndKeccak(Vec<(Digest, Vec<u8>)>),
     SysVerifyIntegrity {
         // ReceiptClaim: Field is serialized to avoid circular dependency issues.
         claim_words: Vec<u32>,
