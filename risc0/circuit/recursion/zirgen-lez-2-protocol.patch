@@ -1,0 +1,205 @@
+diff --git a/zirgen/circuit/recursion/code.h b/zirgen/circuit/recursion/code.h
+index a90157f..e017020 100644
+--- a/zirgen/circuit/recursion/code.h
++++ b/zirgen/circuit/recursion/code.h
+@@ -149,7 +149,7 @@ constexpr size_t kCodeSize = 23;
+ constexpr size_t kDataSize = 128;
+ constexpr size_t kMixSize = 20;
+ constexpr size_t kAccumSize = 12;
+-constexpr size_t kRecursionPo2 = 18;
++constexpr size_t kRecursionPo2 = 20;
+ constexpr size_t kAllowedCodeMerkleDepth = 8; // allows for 2^8 allowed code roots.
+ constexpr size_t kNumRollup = 2;
+ 
+diff --git a/zirgen/circuit/recursion/test/AB.cpp b/zirgen/circuit/recursion/test/AB.cpp
+index f572bde..260888c 100644
+--- a/zirgen/circuit/recursion/test/AB.cpp
++++ b/zirgen/circuit/recursion/test/AB.cpp
+@@ -18,6 +18,9 @@
+ 
+ #include "zirgen/circuit/recursion/test/AB.h"
+ 
++#include "zirgen/circuit/verify/fri.h"
++#include "zirgen/compiler/zkp/baby_bear.h"
++
+ #include <gmock/gmock.h>
+ #include <gtest/gtest.h>
+ 
+@@ -45,6 +48,22 @@ TEST(RECURSION, IopAB) {
+   });
+ }
+ 
++TEST(RECURSION, LezPowTranscript) {
++  doAB(HashType::POSEIDON2, {{1, 2, 3, 4, 5, 6, 7, 8, 24830, 13}},
++       [&](Buffer out, ReadIopVal iop) {
++         iop.commit(iop.readDigests(1)[0]);
++         verify::verifyPow(iop, 20);
++         std::array<uint32_t, 4> next = {1939072093, 435284316, 614264803, 1509554673};
++         Val sum(0);
++         for (size_t i = 0; i < next.size(); ++i) {
++           Val raw = iop.rngBaseVal() * kBabyBearToMontgomery;
++           eq(raw, next[i]);
++           sum = sum + raw;
++         }
++         out[0] = sum;
++       });
++}
++
+ TEST(RECURSION, IopABMixed) {
+   doAB(HashType::MIXED_POSEIDON2_SHA,
+        {{1, 2, 300000, 4, 5, 6, 7, 8, 9, 10}},
+diff --git a/zirgen/circuit/verify/fri.cpp b/zirgen/circuit/verify/fri.cpp
+index ffec017..5267f58 100644
+--- a/zirgen/circuit/verify/fri.cpp
++++ b/zirgen/circuit/verify/fri.cpp
+@@ -16,9 +16,48 @@
+ 
+ #include "zirgen/circuit/verify/merkle.h"
+ #include "zirgen/circuit/verify/poly.h"
++#include "zirgen/compiler/zkp/baby_bear.h"
+ 
+ namespace zirgen::verify {
+ 
++void verifyPow(ReadIopVal& iop, size_t bits) {
++  if (bits == 0)
++    return;
++  assert(bits <= 32);
++  // The native transcript hashes raw Montgomery words as little-endian bytes.
++  std::vector<Val> seed;
++  for (size_t i = 0; i < 8; ++i) {
++    Val raw = iop.rngBaseVal() * kBabyBearToMontgomery;
++    Val lo = raw & 0xffff;
++    seed.push_back(lo);
++    seed.push_back((raw - lo) / 65536);
++  }
++  auto halves = iop.readBaseVals(2);
++  for (auto& half : halves) {
++    half = half * kBabyBearToMontgomery;
++    eq(half, half & 0xffff);
++  }
++  // Both SHA digests together encode the single padded SHA-256 block.
++  std::vector<Val> tail(16, Val(0));
++  tail[0] = halves[0];
++  tail[1] = halves[1];
++  tail[2] = Val(0x80);
++  tail[15] = Val(0x2001); // 288 bits, encoded big-endian
++  auto digest = fold(intoDigest(seed, Zll::DigestKind::Sha256),
++                     intoDigest(tail, Zll::DigestKind::Sha256));
++  auto out = fromDigest(digest, 16);
++  for (size_t byte = 0; byte * 8 < bits; ++byte) {
++    size_t n = std::min(size_t(8), bits - byte * 8);
++    uint32_t mask = ((0xff << (8 - n)) & 0xff) << (8 * (byte % 2));
++    eqz(out[byte / 2] & mask);
++  }
++  // Eight digest words, each represented as two u16s for a SHA transcript.
++  std::vector<Val> nonceDigest(16, Val(0));
++  nonceDigest[0] = halves[0];
++  nonceDigest[2] = halves[1];
++  iop.commit(intoDigest(nonceDigest));
++}
++
+ void rev_butterfly(Val* io, size_t po2) {
+   if (po2 == 0)
+     return;
+@@ -94,8 +133,10 @@ struct VerifyRoundInfo {
+ 
+   VerifyRoundInfo(ReadIopVal& iop, size_t inDomain)
+       : domain(inDomain / kFriFold)
+-      , merkle("fri", iop, domain, kFriFold, kQueries, /*useExtension=*/true)
+-      , mix(iop.rngExtVal()) {}
++      , merkle("fri", iop, domain, kFriFold, kQueries, /*useExtension=*/true) {
++    verifyPow(iop, kGrindFriFoldBits);
++    mix = iop.rngExtVal();
++  }
+ 
+   void verifyQuery(ReadIopVal& iop, Val* pos, Val* goal) const {
+     // Compute which group we are in
+@@ -130,6 +171,7 @@ void friVerify(ReadIopVal& iop, size_t deg, InnerVerify inner) {
+   std::vector<Val> finalCoeffs = iop.readExtVals(deg);
+   auto digest = hash(finalCoeffs);
+   iop.commit(digest);
++  verifyPow(iop, kGrindQueryBits);
+   // Get the generator for the final polynomial evaluations
+   Val gen = kRouFwd[log2Ceil(domain)];
+   // Do queries
+diff --git a/zirgen/circuit/verify/fri.h b/zirgen/circuit/verify/fri.h
+index 8d2797f..b4d1c29 100644
+--- a/zirgen/circuit/verify/fri.h
++++ b/zirgen/circuit/verify/fri.h
+@@ -45,6 +45,9 @@ static constexpr uint32_t kRouRev[] = {
+     704606912,  95395244,   15672543,   647517488,  584175179,  137728885,  749463956,
+ };
+ 
++// Consume a grinding nonce and bind it to the transcript before the next challenge.
++void verifyPow(ReadIopVal& iop, size_t bits);
++
+ Val fold_eval(const std::vector<Val>& values, Val x);
+ 
+ using InnerVerify = std::function<Val(ReadIopVal& iop, Val idx)>;
+diff --git a/zirgen/circuit/verify/verify.cpp b/zirgen/circuit/verify/verify.cpp
+index 6a4e949..3a28f0c 100644
+--- a/zirgen/circuit/verify/verify.cpp
++++ b/zirgen/circuit/verify/verify.cpp
+@@ -91,6 +91,7 @@ VerifyInfo verify(ReadIopVal& iop, size_t po2, const CircuitInterface& circuit)
+   verifyInfo.codeRoot = codeMerkle.getRoot();
+ 
+   // Generate accum mixing data
++  verifyPow(iop, kGrindLookupBits);
+   std::vector<Val> accumMix;
+   for (size_t i = 0; i < circuit.mix_size(); i++) {
+     accumMix.push_back(iop.rngBaseVal());
+@@ -100,12 +101,14 @@ VerifyInfo verify(ReadIopVal& iop, size_t po2, const CircuitInterface& circuit)
+   MerkleTreeVerifier accumMerkle("accum", iop, domain, accumSize, kQueries);
+ 
+   // Set the Fiat-Shamir parameter for mixing constraint polynomials
++  verifyPow(iop, kGrindPolyMixBits);
+   Val polyMix = dbg("polyMix: %u", iop.rngExtVal());
+ 
+   // Read check merkle root
+   MerkleTreeVerifier checkMerkle("check", iop, domain, kCheckSize, kQueries);
+ 
+   // Pick a random place to check the polynomial constaints at
++  verifyPow(iop, kGrindDeepBits);
+   Val Z = iop.rngExtVal();
+   if (kDebug)
+     XLOG("Z: %u", Z);
+@@ -153,6 +156,7 @@ VerifyInfo verify(ReadIopVal& iop, size_t po2, const CircuitInterface& circuit)
+   eq(check, result);
+ 
+   // Set the Fiat-Shamir parameter for mixing DEEP polynomials (U)
++  verifyPow(iop, kGrindFriMixBits);
+   Val mix = iop.rngExtVal();
+ 
+   // Make the mixed U polynomials
+diff --git a/zirgen/compiler/codegen/protocol_info_const.h b/zirgen/compiler/codegen/protocol_info_const.h
+index 0ba1794..cdbad1b 100644
+--- a/zirgen/compiler/codegen/protocol_info_const.h
++++ b/zirgen/compiler/codegen/protocol_info_const.h
+@@ -27,7 +27,7 @@ const uint32_t PROTOCOL_INFO_LEN = 16;
+ // NOTE: Length of the array is +1 for the null terminator.
+ typedef std::array<char, PROTOCOL_INFO_LEN + 1> ProtocolInfo;
+ 
+-const ProtocolInfo PROOF_SYSTEM_INFO = {"RISC0_STARK:v1__"};
++const ProtocolInfo PROOF_SYSTEM_INFO = {"RISC0_STARK:lez2"};
+ 
+ const ProtocolInfo RECURSION_CIRCUIT_INFO = {"RECURSION:rev1v1"};
+ 
+diff --git a/zirgen/compiler/zkp/zkp.h b/zirgen/compiler/zkp/zkp.h
+index 87588b5..31cb26a 100644
+--- a/zirgen/compiler/zkp/zkp.h
++++ b/zirgen/compiler/zkp/zkp.h
+@@ -26,7 +26,13 @@ constexpr size_t kBlockSize = kDigestWords * 2;
+ constexpr size_t kDigestBytes = kDigestWords * kWordSize;
+ 
+ // zkp parameters
+-constexpr size_t kQueries = 50;    // TODO bits of TODO security
++constexpr size_t kQueries = 136;
++constexpr size_t kGrindLookupBits = 16;
++constexpr size_t kGrindPolyMixBits = 0;
++constexpr size_t kGrindDeepBits = 13;
++constexpr size_t kGrindFriMixBits = 20;
++constexpr size_t kGrindFriFoldBits = 10;
++constexpr size_t kGrindQueryBits = 20;
+ constexpr size_t kZKCycles = 1994; // TODO: would be nice to calculate this in code
+ 
+ } // namespace zirgen

@@ -57,10 +57,10 @@ At height 20 there are three FRI folds, 256 final extension coefficients and 643
 
 ## Rebuild the predicates
 
-Use Zirgen commit `37d5d7c49b98cba9065bbf2d4fa73a53d05507a6` (v3.1.0) and Bazel 6.0.0. With `RISC0` and `ZIRGEN` set to absolute paths to the two checkouts, run the following in a fresh Zirgen checkout. The patch contains the recursive transcript, typed SHA compression, the matching protocol parameters, a fixed-vector test and per-program generation.
+Use Zirgen commit `37d5d7c49b98cba9065bbf2d4fa73a53d05507a6` (v3.1.0) and Bazel 6.0.0. With `RISC0` and `ZIRGEN` set to absolute paths to the two checkouts, run the following in a fresh Zirgen checkout. The four patches, applied in order, contain the recursive transcript, typed SHA compression, the matching protocol parameters, a fixed-vector test and per-program generation.
 
 ```sh
-git -C "$ZIRGEN" apply "$RISC0/risc0/circuit/recursion/zirgen-lez.patch"
+git -C "$ZIRGEN" apply "$RISC0"/risc0/circuit/recursion/zirgen-lez-*.patch
 cd "$ZIRGEN"
 bazel build //zirgen/circuit/predicates:gen_predicates //zirgen/circuit/keccak:predicates
 bazel test //zirgen/circuit/predicates:golden_hashes_test

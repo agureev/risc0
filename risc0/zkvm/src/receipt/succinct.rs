@@ -23,12 +23,13 @@ use anyhow::bail;
 use borsh::{BorshDeserialize, BorshSerialize};
 use derive_more::Debug;
 use risc0_binfmt::{read_sha_halfs, tagged_struct, Digestible};
+use risc0_circuit_keccak::KECCAK_PO2_RANGE;
 use risc0_circuit_recursion::{
     control_id::{
         ALLOWED_CONTROL_IDS, ALLOWED_CONTROL_ROOT, MIN_LIFT_PO2, POSEIDON2_CONTROL_IDS,
-        SHA256_CONTROL_IDS,
+        SHA256_CONTROL_IDS, WRAP_CONTROL_ID,
     },
-    CircuitImpl, CIRCUIT, RECURSION_PO2,
+    keccak_zkr_names, CircuitImpl, CIRCUIT, RECURSION_PO2, RECURSION_WRAP_PO2,
 };
 use risc0_core::field::baby_bear::BabyBearElem;
 use risc0_zkp::{
@@ -137,7 +138,8 @@ impl<Claim> SuccinctReceipt<Claim> {
             });
         }
 
-        // This root commits to the indexed, height-20 Poseidon2 programs embedded in the verifier.
+        // This root commits to the indexed Poseidon2 programs embedded in the verifier, each at one
+        // height.
         let default_root = params.control_root == ALLOWED_CONTROL_ROOT;
         if default_root {
             if self.hashfn != "poseidon2" {
@@ -160,7 +162,11 @@ impl<Claim> SuccinctReceipt<Claim> {
         let check_code = |po2, &control_id: &Digest| -> Result<(), VerificationError> {
             // Ensure that the control_id decoded from the seal matches the one in the
             // SuccinctReceipt metadata.
-            if control_id != self.control_id || (default_root && po2 != RECURSION_PO2 as u32) {
+            let height = match control_id == WRAP_CONTROL_ID {
+                true => RECURSION_WRAP_PO2,
+                false => RECURSION_PO2,
+            };
+            if control_id != self.control_id || (default_root && po2 != height as u32) {
                 return Err(VerificationError::ControlVerificationError { control_id });
             }
 
@@ -300,25 +306,29 @@ pub(crate) fn allowed_control_ids(
     ]
     .map(str::to_string)
     .into_iter()
+    .chain(keccak_zkr_names(*po2_range.end(), KECCAK_PO2_RANGE))
     .chain(po2_range.clone().map(|i| format!("lift_rv32im_v2_{i}.zkr")))
     .chain(po2_range.map(|i| format!("lift_rv32im_v2_povw_{i}.zkr")))
     .collect();
 
-    let zkr_control_ids = match hash_name.as_ref() {
-        "sha-256" => SHA256_CONTROL_IDS,
-        "poseidon2" => POSEIDON2_CONTROL_IDS,
+    let (zkr_control_ids, wrap_control_id) = match hash_name.as_ref() {
+        "sha-256" => (SHA256_CONTROL_IDS, None),
+        "poseidon2" => (POSEIDON2_CONTROL_IDS, Some(WRAP_CONTROL_ID)),
         _ => bail!(
             "unrecognized hash name for zkr control ids: {}",
             hash_name.as_ref()
         ),
     };
 
-    Ok(allowed_zkr_names.into_iter().map(move |name| {
-        *zkr_control_ids
-            .iter()
-            .find_map(|(zkr_name, digest)| (zkr_name == &name).then_some(digest))
-            .expect("zkr name in allowed_zkr_names not found in zkr_control_ids")
-    }))
+    Ok(allowed_zkr_names
+        .into_iter()
+        .map(move |name| {
+            *zkr_control_ids
+                .iter()
+                .find_map(|(zkr_name, digest)| (zkr_name == &name).then_some(digest))
+                .expect("zkr name in allowed_zkr_names not found in zkr_control_ids")
+        })
+        .chain(wrap_control_id))
 }
 
 /// Constructs the root for the set of allowed control IDs, given a maximum cycle count as a po2.
@@ -420,7 +430,7 @@ mod tests {
     fn succinct_receipt_verifier_parameters_is_stable() {
         assert_eq!(
             SuccinctReceiptVerifierParameters::default().digest(),
-            digest!("fd912aa550c407ba138066aa4f6cbebbb5022639ac6260a2812f78f071934b71")
+            digest!("53ed3b78a303d7f945ad53eb20fb4fcdbde0143c83aec360e6af1c89bc4bcbd3")
         );
     }
 

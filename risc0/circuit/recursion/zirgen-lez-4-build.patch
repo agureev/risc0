@@ -1,0 +1,236 @@
+diff --git a/zirgen/circuit/keccak/BUILD.bazel b/zirgen/circuit/keccak/BUILD.bazel
+index 3849f62..e42a07c 100644
+--- a/zirgen/circuit/keccak/BUILD.bazel
++++ b/zirgen/circuit/keccak/BUILD.bazel
+@@ -75,15 +75,34 @@ build_circuit(
+ 
+ ZKRS = [("keccak_lift_" + str(po2)) for po2 in range(14, 19)]
+ 
+-build_circuit(
+-    name = "predicates",
++cc_binary(
++    name = "predicates_gen",
+     srcs = ["predicates.cpp"],
+-    outs = [fn for zkr in ZKRS for fn in [
+-        zkr + ".zkr",
+-    ]],
+-    data = ["@zirgen//zirgen/circuit/keccak:validity.ir"],
+-    extra_args = ["--keccak-ir=$(location :validity.ir)"],
+-    deps = ["//zirgen/circuit/predicates:lib"],
++    deps = [
++        "//zirgen/circuit/predicates:lib",
++        "//zirgen/compiler/codegen",
++        "//zirgen/compiler/edsl",
++    ],
++)
++
++[
++    build_circuit(
++        name = "gen_keccak_lift_" + str(po2),
++        bin = ":predicates_gen",
++        outs = ["keccak_lift_" + str(po2) + ".zkr"],
++        data = [":validity.ir"],
++        extra_args = [
++            "--keccak-ir=$(location :validity.ir)",
++            "--lift-po2=" + str(po2),
++            "--emit-zkr-debug=false",
++        ],
++    )
++    for po2 in range(14, 19)
++]
++
++filegroup(
++    name = "predicates",
++    srcs = [zkr + ".zkr" for zkr in ZKRS],
+ )
+ 
+ filegroup(
+diff --git a/zirgen/circuit/predicates/BUILD.bazel b/zirgen/circuit/predicates/BUILD.bazel
+index 73fe6a0..ac4ad7a 100644
+--- a/zirgen/circuit/predicates/BUILD.bazel
++++ b/zirgen/circuit/predicates/BUILD.bazel
+@@ -29,11 +29,26 @@ ZKRS = [
+     ("lift_rv32im_v2_povw_" + str(po2))
+     for po2 in range(14, 25)
+ ] + [
++    "lift_rv32im_v2_20_keccak_14",
++    "lift_rv32im_v2_20_keccak_15",
++    "lift_rv32im_v2_20_keccak_16",
++    "lift_rv32im_v2_20_keccak_17",
++    "lift_rv32im_v2_20_keccak_18",
++    "lift_rv32im_v2_21_keccak_14",
++    "lift_rv32im_v2_21_keccak_15",
++    "lift_rv32im_v2_21_keccak_16",
++    "lift_rv32im_v2_21_keccak_17",
++    "lift_rv32im_v2_21_keccak_18",
+     "test_recursion_circuit",
+     "join",
+     "join_povw",
+     "join_unwrap_povw",
+     "resolve",
++    "resolve_keccak_14",
++    "resolve_keccak_15",
++    "resolve_keccak_16",
++    "resolve_keccak_17",
++    "resolve_keccak_18",
+     "resolve_povw",
+     "resolve_unwrap_povw",
+     "identity",
+@@ -41,16 +56,40 @@ ZKRS = [
+     "union",
+ ]
+ 
+-build_circuit(
+-    name = "gen_predicates",
++cc_binary(
++    name = "gen_predicates_gen",
+     srcs = ["gen_predicates.cpp"],
+-    outs = [fn for zkr in ZKRS for fn in [
+-        zkr + ".zkr",
+-        zkr + ".zkr.dbg",
+-    ]],
+-    data = ["//zirgen/circuit/rv32im/v2/dsl:validity.ir"],
+-    extra_args = ["--rv32im-v2-ir=$(location //zirgen/circuit/rv32im/v2/dsl:validity.ir)"],
+-    deps = [":lib"],
++    deps = [
++        ":lib",
++        "//zirgen/compiler/codegen",
++        "//zirgen/compiler/edsl",
++    ],
++)
++
++# Each verifier is large. Build one MLIR module per output so peak memory is
++# independent of the number of supported segment heights.
++[
++    build_circuit(
++        name = "gen_" + zkr,
++        bin = ":gen_predicates_gen",
++        outs = [zkr + ".zkr"],
++        data = [
++            "//zirgen/circuit/keccak:validity.ir",
++            "//zirgen/circuit/rv32im/v2/dsl:validity.ir",
++        ],
++        extra_args = [
++            "--predicate=" + zkr,
++            "--emit-zkr-debug=false",
++            "--keccak-ir=$(location //zirgen/circuit/keccak:validity.ir)",
++            "--rv32im-v2-ir=$(location //zirgen/circuit/rv32im/v2/dsl:validity.ir)",
++        ],
++    )
++    for zkr in ZKRS
++]
++
++filegroup(
++    name = "gen_predicates",
++    srcs = [zkr + ".zkr" for zkr in ZKRS],
+ )
+ 
+ pkg_zip(
+diff --git a/zirgen/circuit/predicates/golden_hashes.txt b/zirgen/circuit/predicates/golden_hashes.txt
+index a73d9e8..7d42f4c 100644
+--- a/zirgen/circuit/predicates/golden_hashes.txt
++++ b/zirgen/circuit/predicates/golden_hashes.txt
+@@ -1,32 +1,47 @@
+-8fb7d6c921439fd80f7402e1ff3de9a7fd59f841a1eafda9b4362a5004137eb5 lift_rv32im_v2_14.zkr
+-7550c628a63b5780a8a2171318bf7da78c16d78a1e01f1ec6161b098a641b9be lift_rv32im_v2_15.zkr
+-64aab67743e1832806894013e453b1b8b75266a859106d157be95265cdb4cd4b lift_rv32im_v2_16.zkr
+-8147f064afadfb14ba03383fcf3b9579a824c16b7616a0b224554536d71fe894 lift_rv32im_v2_17.zkr
+-83f3d700b51b25bae139a3db9f288c045d3abf6b60ce3bb9ce1b7224621fc041 lift_rv32im_v2_18.zkr
+-5ea06b97c72e79e1f9ebb563f58353dea6af99d76ddb61b196eb871de8b0b1e5 lift_rv32im_v2_19.zkr
+-a7f7d4331faa0f310ba7129c1a5532345b5a378c488743671c11b9340e41d412 lift_rv32im_v2_20.zkr
+-cea7728476c68a0c737eca4ecb9a817f3729aadcf0c2d27e3a676fd9ac724750 lift_rv32im_v2_21.zkr
+-90885a5ccf79cbe2d5a9b9371ccccb0aed751f9af7e7f2d3f44b3f30461f96bf lift_rv32im_v2_22.zkr
+-a53676f5b1a7cb2657823987b5d101f041c404ffa6f049c8f156a012843cca18 lift_rv32im_v2_23.zkr
+-c66610e89712f08c4d6f95c1092d0d9a362af80f3dd946e7d519b8d8403dfb93 lift_rv32im_v2_24.zkr
+-70098e4ff2dd94cc3ef3df1251aa33c238c3fe0e0c7e79311c25cc3d14dfc87b lift_rv32im_v2_povw_14.zkr
+-616e56235e18c2307ac056e6b03478f9cb9239c34761810deffe8b078a4b79d6 lift_rv32im_v2_povw_15.zkr
+-f9543b25ed5c4f7b9d034f52215ac46242d19d4cdcd621c4b39e3ab4cee2a245 lift_rv32im_v2_povw_16.zkr
+-04480376409ee393854b2c0eac8cc64a9f90f4ebde3c9520f281bbae8b3b7c50 lift_rv32im_v2_povw_17.zkr
+-7ac76fef3ea5d964c5006940b5dde599769e557f62922080c0ef005f44cc317f lift_rv32im_v2_povw_18.zkr
+-3a785fdbe698230a6b2817d116c78b537a228f6e8c8a1e8dd452095bef7b0e66 lift_rv32im_v2_povw_19.zkr
+-c212b1441df942f8e99fe285e5b2037d814024b4d8c7fd8f4742d7593e2332b5 lift_rv32im_v2_povw_20.zkr
+-62aa05e3a5ec96f4bc70dc75b7b499685e76816d931b1b7e79a17c51bd811a8a lift_rv32im_v2_povw_21.zkr
+-33246b3b2916a18560c35c7ab922fb5336bb39921714c24a7e3680d993c78b74 lift_rv32im_v2_povw_22.zkr
+-73bce05f0f55b79d2d110e61b7fd9e4e966f6cdaa04179d7dddadbc3c373fed1 lift_rv32im_v2_povw_23.zkr
+-fbe0706b613ef55a743f0eefc10538315159e825c7aebbff0378bfd8962ada6b lift_rv32im_v2_povw_24.zkr
++f5a15206a7e08112434dc883bd7f0c1b1e2dbebfcd7b6654aec77b5e8a345a57 lift_rv32im_v2_14.zkr
++e01825d668420470307fb99928336bf3317d338f06d835a1b38634960e23616f lift_rv32im_v2_15.zkr
++41c979756a296c7f83a2c48adc9143121ffec8e1204adbc3e197d8138538f2d0 lift_rv32im_v2_16.zkr
++a5974505a5453340fddef2abbcff5cefe9087ffad425de65683d101a3be2c88f lift_rv32im_v2_17.zkr
++3abca8d636035b35fe8c6e006b4d51ffb145998d39e952c6270a1c4fdccf74fc lift_rv32im_v2_18.zkr
++524e9cced782ddaf9da4d656cb16dcaf1311dc17c273a44340c4ee18ebaa284b lift_rv32im_v2_19.zkr
++bd6c30f06681e383bd1f83388e914a8875c3de1618ffcfca5a3b8e0fd0145193 lift_rv32im_v2_20.zkr
++27cae8a1bb2ad0e80b7b5999c7cbb7fe17f34e6d28657d7ddf3ceb3d6f6bc615 lift_rv32im_v2_21.zkr
++e8bf00b923c7528a861e346ee778beee67aaa8e0f6ba707b7ec24e73c31d15f2 lift_rv32im_v2_22.zkr
++dcf8fb21b926e37327c52c8c98464978ec576da50a62ed1e7721ced20b5411b3 lift_rv32im_v2_23.zkr
++db4dc0f4292c2ae52927c2f547e7ab874f85252d13843d0335aa7f8ddaf3fffa lift_rv32im_v2_24.zkr
++5bb9c794169d6e2472a0f02c21ca526a668048bfd1f2daeeba8868a45db4489f lift_rv32im_v2_povw_14.zkr
++71e40c5f8f850129985b4b754007e2b955d54e07407282af507d1e9f4b7520f1 lift_rv32im_v2_povw_15.zkr
++a8cfa4cd7ad0f2e287db9b0c670463fcde0bd3f8ec11d8ab0a4876e0ed0cca19 lift_rv32im_v2_povw_16.zkr
++86b93da5eb9be6726c39fe1b3c69b8d958e6015f45452071a4010aeff826263e lift_rv32im_v2_povw_17.zkr
++f11a4e40a22073b7806956709da97cb7c3f19276acd0cc13d63ddbdc749f1864 lift_rv32im_v2_povw_18.zkr
++c0462ae89259b5f282b4dfc08381c86f3dfb248c99093e7d102fc6b3be775933 lift_rv32im_v2_povw_19.zkr
++070c306fb4eeccd3cf6222926ecbff66ad9e07cc514f2b3a33f08566256188d0 lift_rv32im_v2_povw_20.zkr
++e6b819a0789dc6e877815f9743ddf4ca38723f13e3b82226dd49855ed18b817e lift_rv32im_v2_povw_21.zkr
++1ce147b8ba8965bb18f89b0bfad4c541cb636f487bd882a9d6eaa8104e6bdf89 lift_rv32im_v2_povw_22.zkr
++7e8609714e31354dfa56a2628e8a0a1a117f7cecf6d5df7f8b3f5cf77bb245ad lift_rv32im_v2_povw_23.zkr
++eab39a820d4d71fb97fa9e6917cc7985b9f9757181f6fc95c76f95926a6e5c00 lift_rv32im_v2_povw_24.zkr
++8738e07f294b58f6b48c405ceddf81b5f3b9b5f6c9aee5f59a2a84443b783d8b lift_rv32im_v2_20_keccak_14.zkr
++8a0c5ede4bb755b8233a066866d982e754a0662bf8dd483e2edd484951323ca8 lift_rv32im_v2_20_keccak_15.zkr
++6337072fc98355d3923aabd476edcac85fee4de32eaf7e6c657bd27f8e403d84 lift_rv32im_v2_20_keccak_16.zkr
++e215973f98be1f68301d7a1d968dc61124295a563db81cd45f46d1748af0e9bc lift_rv32im_v2_20_keccak_17.zkr
++b90764257720959c172b0747214f65f330d229a5f165e49329453ee87e220f11 lift_rv32im_v2_20_keccak_18.zkr
++b307aec40e9a3ada204ad8907aa2dee72e4238e2d72c0bbac8232d4943c77e4d lift_rv32im_v2_21_keccak_14.zkr
++df9c093faf956f068c0ebb0777592e55823ec7ea047b3e83c44803a752b5c4cd lift_rv32im_v2_21_keccak_15.zkr
++ea921419374daab6fb1cb88d25950ada7e572cfdb570f6113936512f632f10a3 lift_rv32im_v2_21_keccak_16.zkr
++a555f58e63645a8aa7b62488c4138228cc4b7805f43f3a78e16e9ae715f72dd0 lift_rv32im_v2_21_keccak_17.zkr
++be5105293df3e7b14b64c9fd74cf9c32a9867992dab1cee792ead2b5056e76cb lift_rv32im_v2_21_keccak_18.zkr
+ f99657cf182e53df3810e0c88b6e2aa10a17af9c086b93dbb941bf4ea17ebde7 test_recursion_circuit.zkr
+-c9e7b80177d407092765b955fc21ab9caa8454e3c42760b24f741da73806d777 join.zkr
+-a38633feca1199ecc6586688beded4245346f697c188f97ea1dcd71f5d67347e join_povw.zkr
+-0a51d1574f22ab905a072790052ef02833b5db883cd1560a0ab50ef4abc1ad51 join_unwrap_povw.zkr
+-b934de702b008bb52113acf51ca9e5306f0717e43e68dc9d1bdb5dbed3d4e1ff resolve.zkr
+-a2a5f538c8582b88c6e8df1316ce5b9e18a38b8caca00f1a76a15d752d71a55a resolve_povw.zkr
+-bc449dea7058542723b4f921c68d45ae127462375ad46bef4337f71ae8b2ab8a resolve_unwrap_povw.zkr
+-f63b8d377542f3b597d988bd30ac87a0ad097cf2601c4cdb37e1a261e056eb30 identity.zkr
+-43d3e93db492fc04d35759462a2b23e6b7af8373d6bf8183d1516e71d306e428 unwrap_povw.zkr
+-9cd358e1f3ef7275822c4f630877ac99ad8dbb4c41d8906488c782aadabecd82 union.zkr
++c944cc631e6ecf3a8e88a8a2ed8f06e9697264e750b519f2d216fb18bdeb9ce8 join.zkr
++d85beab50b37a538e3e2d72d332ea2e0a40c1695a01f9402b951a4601e2864a5 join_povw.zkr
++f868668d5b5a0d05e01a78cbede070e01426715310f998b1d171555adc395c62 join_unwrap_povw.zkr
++f053c0a41c8f0deca1448b382e2cc1d1db8056297bd7fe21b174dd5e0b945446 resolve.zkr
++e88b5b0ce880588fe190724365a39f24375492756a33899d41a14dcd0d6e274c resolve_keccak_14.zkr
++689d7fb488b8da2e5f1cf0f3ff8f5394647ae57d3afe5bdff2383ac9547beb6b resolve_keccak_15.zkr
++85500080e75d3853fadc25f0728ab6ad217e42e7d3dd9d96a9e850bc75f43646 resolve_keccak_16.zkr
++b2aedad99981033bd0a96ff742327f523d54d20674f82ddbdc9a6520457ca25c resolve_keccak_17.zkr
++9a068e0d11076800abffa589d5263667d45591624dd28a872105b1ba6b46e71d resolve_keccak_18.zkr
++4170eccd5759d1b632e510ff408de2e55a6f104e311e2e7b63e57b2a906853a7 resolve_povw.zkr
++00a36f2050e7b27c46cc64c3d87359bb446342687566f6b9f9fd2705f1d3e70b resolve_unwrap_povw.zkr
++5779c6ec7b179f63b2b7727a90dbeeb21de05f72cd89ca831058ca834045036d identity.zkr
++3f9348acfcf6c1d144f7162964ab0c80fe3a2a1f5bb904cd8f77218cce6795c4 unwrap_povw.zkr
++87c030ef29bc319d5cd6120dcf73197a433978d2e35b14a576fb5cce011617f7 union.zkr
+diff --git a/zirgen/compiler/codegen/gen_recursion.cpp b/zirgen/compiler/codegen/gen_recursion.cpp
+index 663c6c3..8272afa 100644
+--- a/zirgen/compiler/codegen/gen_recursion.cpp
++++ b/zirgen/compiler/codegen/gen_recursion.cpp
+@@ -29,6 +29,10 @@ namespace zirgen {
+ 
+ namespace {
+ 
++llvm::cl::opt<bool> emitZkrDebug("emit-zkr-debug",
++                                 llvm::cl::desc("Write instruction source locations"),
++                                 llvm::cl::init(true));
++
+ class EmitRecursionPass : public impl::EmitRecursionBase<EmitRecursionPass> {
+ public:
+   EmitRecursionPass() = default;
+@@ -61,6 +65,9 @@ void emitRecursion(const std::string& path, func::FuncOp func, recursion::Encode
+   auto encoded = recursion::encode(recursion::HashType::POSEIDON2, &func.front(), &toId, stats);
+   ofs->write(reinterpret_cast<const char*>(encoded.data()), encoded.size() * sizeof(uint32_t));
+ 
++  if (!emitZkrDebug)
++    return;
++
+   std::map<uint64_t, mlir::Location> locs;
+   for (const auto& elem : toId) {
+     locs.emplace(elem.second, elem.first.getLoc());

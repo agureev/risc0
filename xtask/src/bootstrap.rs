@@ -16,7 +16,11 @@ use std::{borrow::Borrow, collections::HashSet, fmt::Write, process::Command};
 
 use clap::Parser;
 use risc0_circuit_keccak::{prove::zkr::get_keccak_zkr, KECCAK_PO2_RANGE};
-use risc0_circuit_recursion::prove::zkr::{get_all_zkrs, get_zkr};
+use risc0_circuit_recursion::{
+    keccak_zkr_names,
+    prove::zkr::{get_all_zkrs, get_zkr},
+    RECURSION_WRAP_PO2,
+};
 use risc0_zkp::core::{
     digest::Digest,
     hash::{
@@ -91,6 +95,7 @@ impl Bootstrap {
         ]
         .map(str::to_string)
         .into_iter()
+        .chain(keccak_zkr_names(DEFAULT_MAX_PO2, KECCAK_PO2_RANGE))
         .chain((MIN_LIFT_PO2..=DEFAULT_MAX_PO2).map(|i| format!("lift_rv32im_v2_{i}.zkr")))
         .chain((MIN_LIFT_PO2..=DEFAULT_MAX_PO2).map(|i| format!("lift_rv32im_v2_povw_{i}.zkr")))
         .collect();
@@ -112,10 +117,20 @@ impl Bootstrap {
             Self::generate_recursion_control_ids_with_hash(&zkrs, "poseidon2");
         let sha256_control_ids = Self::generate_recursion_control_ids_with_hash(&zkrs, "sha-256");
 
+        let wrap_control_id = get_zkr("identity.zkr", RECURSION_WRAP_PO2)
+            .unwrap()
+            .compute_control_id(Poseidon2HashSuite::new_suite())
+            .unwrap();
+        tracing::info!("Computed wrap_control_id: {wrap_control_id}");
+
         let allowed_control_ids: Vec<(String, Digest)> = poseidon2_control_ids
             .iter()
             .filter(|(name, _digest)| allowed_zkr_names.contains(name))
             .map(|(name, digest)| (format!("recursion {name}"), *digest))
+            .chain([(
+                format!("recursion identity.zkr at po2 {RECURSION_WRAP_PO2}"),
+                wrap_control_id,
+            )])
             .collect();
         tracing::info!("Calculate allowed_control_ids {allowed_control_ids:#?}");
 
@@ -141,6 +156,7 @@ impl Bootstrap {
             Self::format_control_ids(&allowed_control_ids),
             allowed_control_root,
             bn254_identity_control_id,
+            wrap_control_id,
             poseidon2_control_ids.len(),
             Self::format_control_ids_with_name(&poseidon2_control_ids),
             sha256_control_ids.len(),

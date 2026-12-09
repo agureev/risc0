@@ -49,6 +49,36 @@ pub const RECURSION_PO2: usize = 20;
 /// Height at which the identity program is run as the last step of a receipt.
 pub const RECURSION_WRAP_PO2: usize = 19;
 
+/// Segment heights with a program that lifts the segment and resolves its Keccak batch.
+pub const LIFT_KECCAK_SEGMENT_PO2S: core::ops::RangeInclusive<usize> = 20..=21;
+
+/// Name of the program that lifts a segment and resolves its Keccak batch, by their heights.
+pub fn lift_keccak_zkr(po2: usize, keccak_po2: usize) -> alloc::string::String {
+    alloc::format!("lift_rv32im_v2_{po2}_keccak_{keccak_po2}.zkr")
+}
+
+/// Name of the program that resolves a Keccak batch of the given height.
+pub fn resolve_keccak_zkr(keccak_po2: usize) -> alloc::string::String {
+    alloc::format!("resolve_keccak_{keccak_po2}.zkr")
+}
+
+/// Names of the programs that resolve a Keccak batch of a height in `keccak_po2s`, lifting a
+/// segment of a height up to `max_segment_po2` or alone.
+pub fn keccak_zkr_names(
+    max_segment_po2: usize,
+    keccak_po2s: core::ops::RangeInclusive<usize>,
+) -> impl Iterator<Item = alloc::string::String> {
+    let lift_keccak_po2s = keccak_po2s.clone();
+    LIFT_KECCAK_SEGMENT_PO2S
+        .filter(move |&po2| po2 <= max_segment_po2)
+        .flat_map(move |po2| {
+            lift_keccak_po2s
+                .clone()
+                .map(move |keccak_po2| lift_keccak_zkr(po2, keccak_po2))
+        })
+        .chain(keccak_po2s.map(resolve_keccak_zkr))
+}
+
 /// Independent random rows reserved in each private recursion column from the wrap height up.
 pub const RECURSION_ZK_CYCLES: usize = 32768;
 

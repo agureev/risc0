@@ -1,0 +1,32 @@
+diff --git a/zirgen/Dialect/Zll/IR/Ops.cpp b/zirgen/Dialect/Zll/IR/Ops.cpp
+index 32084a3..8b2e6c9 100644
+--- a/zirgen/Dialect/Zll/IR/Ops.cpp
++++ b/zirgen/Dialect/Zll/IR/Ops.cpp
+@@ -543,8 +543,11 @@ LogicalResult FromDigestOp::evaluate(Interpreter& interp,
+ LogicalResult HashFoldOp::evaluate(Interpreter& interp,
+                                    llvm::ArrayRef<zirgen::Zll::InterpVal*> outs,
+                                    EvalAdaptor& adaptor) {
+-  outs[0]->setDigest(
+-      interp.getHashSuite().hashPair(adaptor.getLhs()->getDigest(), adaptor.getRhs()->getDigest()));
++  auto lhs = adaptor.getLhs()->getDigest();
++  auto rhs = adaptor.getRhs()->getDigest();
++  auto kind = cast<DigestType>(getOut().getType()).getKind();
++  outs[0]->setDigest(kind == DigestKind::Sha256 ? shaHashPair(lhs, rhs)
++                                                : interp.getHashSuite().hashPair(lhs, rhs));
+   return success();
+ }
+ 
+diff --git a/zirgen/circuit/recursion/encode.cpp b/zirgen/circuit/recursion/encode.cpp
+index dfe1ce3..ff72d5d 100644
+--- a/zirgen/circuit/recursion/encode.cpp
++++ b/zirgen/circuit/recursion/encode.cpp
+@@ -768,7 +768,8 @@ struct Instructions {
+           }
+         })
+         .Case<HashFoldOp>([&](HashFoldOp op) {
+-          if (hashType == HashType::SHA256) {
++          auto kind = cast<DigestType>(op.getOut().getType()).getKind();
++          if (kind == DigestKind::Sha256 || hashType == HashType::SHA256) {
+             toId[op.getOut()] = doShaFold(toId[op.getLhs()], toId[op.getRhs()]);
+           } else if (hashType == HashType::POSEIDON2) {
+             toId[op.getOut()] = doPoseidon2Fold(toId[op.getLhs()], toId[op.getRhs()]);

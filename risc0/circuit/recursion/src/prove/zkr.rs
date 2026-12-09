@@ -95,7 +95,7 @@ mod tests {
     #[test]
     fn names_sorted_and_in_right_section() {
         let names = sorted_names();
-        assert_eq!(names.len(), 32);
+        assert_eq!(names.len(), 47);
         assert!(names.is_sorted_by_key(|&(_, name)| name));
         for (section, name) in names {
             assert_eq!(section, ZkrSection::for_name(name), "{name}");
