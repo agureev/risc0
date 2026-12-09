@@ -43,7 +43,7 @@ proof_verdict = {{ path = {quote(args.lez / "lee/proof_verdict")} }}
 risc0-circuit-recursion = {{ path = {quote(root / "risc0/circuit/recursion")}, default-features = false }}
 risc0-circuit-keccak = {{ path = {quote(root / "risc0/circuit/keccak")}, default-features = false }}
 risc0-zkp = {{ path = {quote(root / "risc0/zkp")}, default-features = false }}
-risc0-zkvm = {{ path = {quote(root / "risc0/zkvm")}, features = ["prove"] }}
+risc0-zkvm = {{ path = {quote(root / "risc0/zkvm")}, features = ["prove", "unstable"] }}
 [patch.crates-io]
 risc0-zkvm = {{ path = {quote(root / "risc0/zkvm")} }}
 ''')

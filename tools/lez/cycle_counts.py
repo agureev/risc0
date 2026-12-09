@@ -27,6 +27,7 @@ name = "lez-cycle-counts"
 path = {quote(Path(__file__).with_suffix(".rs"))}
 [dependencies]
 anyhow = "1"
+risc0-circuit-recursion = {{ path = {quote(root / "risc0/circuit/recursion")}, default-features = false }}
 risc0-zkvm = {{ path = {quote(root / "risc0/zkvm")}, features = ["prove"] }}
 ''')
     shutil.copyfile(root / "Cargo.lock", Path(tmp) / "Cargo.lock")

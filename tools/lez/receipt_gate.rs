@@ -3,17 +3,21 @@ use std::{cell::RefCell, env, fs, path::Path, rc::Rc, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use proof_verdict::{Verdict, judge};
-use risc0_circuit_keccak::KECCAK_CONTROL_ROOT;
-use risc0_circuit_recursion::{CircuitImpl, RECURSION_PO2, control_id::POSEIDON2_CONTROL_IDS};
+use risc0_circuit_keccak::{KECCAK_CONTROL_ROOT, prove::keccak_prover};
+use risc0_circuit_recursion::{
+    CircuitImpl, LIFT_KECCAK_SEGMENT_PO2S, RECURSION_WRAP_PO2, control_id::WRAP_CONTROL_ID,
+};
 use risc0_zkp::adapter::CircuitInfo as _;
 use risc0_zkvm::{
-    CoprocessorCallback, ExecutorEnv, InnerReceipt, MaybePruned, ProveKeccakRequest, ProverOpts,
-    Receipt, ReceiptClaim, compute_image_id, default_executor, default_prover,
+    Assumption, CoprocessorCallback, ExecutorEnv, ExecutorImpl, InnerReceipt, MaybePruned, Output,
+    ProveKeccakRequest, ProverOpts, Receipt, ReceiptClaim, VerifierContext, compute_image_id,
+    default_executor, default_prover, get_prover_server,
+    recursion::Prover,
     sha::{Digestible, Impl, Sha256},
 };
 
 #[derive(Default, Clone)]
-struct KeccakBatches(Rc<RefCell<Vec<(usize, usize)>>>);
+struct KeccakBatches(Rc<RefCell<Vec<ProveKeccakRequest>>>);
 
 impl CoprocessorCallback for KeccakBatches {
     fn prove_keccak(&mut self, request: ProveKeccakRequest) -> Result<()> {
@@ -22,9 +26,54 @@ impl CoprocessorCallback for KeccakBatches {
             "guest requests Keccak control root {}, expected {KECCAK_CONTROL_ROOT}",
             request.control_root
         );
-        self.0.borrow_mut().push((request.po2, request.input.len()));
+        self.0.borrow_mut().push(request);
         Ok(())
     }
+}
+
+// A valid Keccak proof of other inputs must not resolve the guest's assumption.
+fn other_keccak_proof_is_refused(
+    env: ExecutorEnv<'_>,
+    elf: &[u8],
+    request: &ProveKeccakRequest,
+) -> Result<()> {
+    let session = ExecutorImpl::from_elf(env, elf)?.run()?;
+    let opts = ProverOpts::succinct().with_dev_mode(false);
+    let mut segment = get_prover_server(&opts)?
+        .prove_segment(&VerifierContext::default(), &session.segments[0].resolve()?)?;
+    let output = MaybePruned::Value(Some(Output {
+        journal: session
+            .journal
+            .as_ref()
+            .context("no journal")?
+            .bytes
+            .clone()
+            .into(),
+        assumptions: vec![Assumption {
+            claim: request.claim_digest,
+            control_root: request.control_root,
+        }]
+        .into(),
+    }));
+    ensure!(
+        output.digest() == segment.claim.output.digest(),
+        "segment output is not the journal and the Keccak assumption"
+    );
+    segment.claim.output = output;
+    let mut input = request.input.clone();
+    input[0][0] ^= 1;
+    let keccak = keccak_prover()?;
+    let seal = keccak.prove(&input, request.po2)?;
+    keccak.verify(&seal)?;
+    let error = Prover::new_lift_keccak(&segment, &request.claim_digest, &seal, request.po2, opts)?
+        .run()
+        .err()
+        .context("a Keccak proof of other inputs resolved the assumption")?;
+    ensure!(
+        format!("{error:#}").contains("Equality check failed"),
+        "unexpected refusal: {error:#}"
+    );
+    Ok(())
 }
 
 fn succinct(receipt: &Receipt) -> Result<&risc0_zkvm::SuccinctReceipt<ReceiptClaim>> {
@@ -68,11 +117,13 @@ fn main() -> Result<()> {
         session.journal.bytes == upstream.journal.bytes,
         "guest journals differ"
     );
+    let requests = batches.0.take();
+    let batches: Vec<_> = requests
+        .iter()
+        .map(|request| (request.po2, request.input.len()))
+        .collect();
     if input.as_slice() == include_bytes!("transfer.input") {
-        ensure!(
-            *batches.0.borrow() == [(14, 62)],
-            "unexpected Keccak proof requests"
-        );
+        ensure!(batches == [(14, 62)], "unexpected Keccak proof requests");
         // LEZ's transfer test independently checked the public output and private credit.
         ensure!(
             Impl::hash_bytes(&session.journal.bytes).to_string()
@@ -81,24 +132,27 @@ fn main() -> Result<()> {
         );
     }
     println!(
-        "segment_po2={:?} user_cycles={} keccak_batches={:?}",
+        "segment_po2={:?} user_cycles={} keccak_batches={batches:?}",
         session
             .segments
             .iter()
             .map(|seg| seg.po2)
             .collect::<Vec<_>>(),
         session.cycles(),
-        batches.0.borrow()
     );
-
     let receipt: Receipt = if saved.exists() {
         bincode::deserialize(&fs::read(saved)?)?
     } else {
+        if let ([request], [segment]) = (&requests[..], &session.segments[..])
+            && LIFT_KECCAK_SEGMENT_PO2S.contains(&(segment.po2 as usize))
+        {
+            other_keccak_proof_is_refused(execution_env().build()?, &elf, request)?;
+        }
         let start = Instant::now();
         let info = default_prover().prove_with_opts(
             execution_env().build()?,
             &elf,
-            &ProverOpts::succinct().with_dev_mode(false),
+            &ProverOpts::succinct().with_dev_mode(false).with_wrap(true),
         )?;
         println!(
             "prove_seconds={:.3} segments={} total_cycles={} user_cycles={}",
@@ -115,19 +169,9 @@ fn main() -> Result<()> {
     let journal = &receipt.journal.bytes;
     ensure!(journal == &upstream.journal.bytes, "guest journals differ");
     let mut fork = succinct(&receipt)?.clone();
-    let expected_predicate = match (batches.0.borrow().is_empty(), &session.segments[..]) {
-        (false, _) => "resolve.zkr".to_string(),
-        (true, [segment]) => format!("lift_rv32im_v2_{}.zkr", segment.po2),
-        (true, _) => "join.zkr".to_string(),
-    };
-    let expected_id = POSEIDON2_CONTROL_IDS
-        .iter()
-        .find(|(name, _)| *name == expected_predicate)
-        .unwrap()
-        .1;
     ensure!(
-        fork.control_id == expected_id,
-        "expected the final predicate {expected_predicate}"
+        fork.control_id == WRAP_CONTROL_ID,
+        "expected the wrap as the final predicate"
     );
     fork.claim = MaybePruned::Pruned(fork.claim.digest());
     let encode = |r| borsh::to_vec(&InnerReceipt::Succinct(r));
@@ -189,7 +233,7 @@ fn main() -> Result<()> {
     wrong_index.control_inclusion_proof.index ^= 1;
     ensure!(judge(&encode(wrong_index)?, image, journal) == Verdict::Invalid);
     let mut wrong_height = fork.clone();
-    ensure!(wrong_height.seal[CircuitImpl::OUTPUT_SIZE] == RECURSION_PO2 as u32);
+    ensure!(wrong_height.seal[CircuitImpl::OUTPUT_SIZE] == RECURSION_WRAP_PO2 as u32);
     wrong_height.seal[CircuitImpl::OUTPUT_SIZE] -= 1;
     ensure!(judge(&encode(wrong_height)?, image, journal) == Verdict::Invalid);
     fork.claim = MaybePruned::Value(ReceiptClaim::ok(image, journal.clone()));
