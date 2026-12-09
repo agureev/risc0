@@ -1086,7 +1086,7 @@ fn povw_prove_work_receipt() -> Result<()> {
 
 mod soundness {
     // use risc0_circuit_rv32im::{prove::emu::exec::DEFAULT_SEGMENT_LIMIT_PO2, CIRCUIT};
-    use risc0_circuit_rv32im::{execute::DEFAULT_SEGMENT_LIMIT_PO2, CircuitImpl};
+    use risc0_circuit_rv32im::CircuitImpl;
     use risc0_zkp::{
         adapter::TapsProvider,
         field::{
@@ -1099,7 +1099,7 @@ mod soundness {
 
     #[test_log::test]
     fn proven() {
-        let cycles = 1 << DEFAULT_SEGMENT_LIMIT_PO2;
+        let cycles = 1 << 20;
         let ext_size = BabyBearExtElem::EXT_SIZE;
         let coeffs_size = cycles * ext_size;
         let circuit = CircuitImpl;
@@ -1111,7 +1111,7 @@ mod soundness {
 
     #[test_log::test]
     fn conjectured_strict() {
-        let cycles = 1 << DEFAULT_SEGMENT_LIMIT_PO2;
+        let cycles = 1 << 20;
         let ext_size = BabyBearExtElem::EXT_SIZE;
         let coeffs_size = cycles * ext_size;
         let circuit = CircuitImpl;
@@ -1123,7 +1123,7 @@ mod soundness {
 
     #[test_log::test]
     fn toy_model() {
-        let cycles: usize = 1 << DEFAULT_SEGMENT_LIMIT_PO2;
+        let cycles: usize = 1 << 20;
         let ext_size = BabyBearExtElem::EXT_SIZE;
         let coeffs_size = cycles * ext_size;
         let circuit = CircuitImpl;
