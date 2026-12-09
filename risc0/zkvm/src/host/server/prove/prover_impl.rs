@@ -15,12 +15,16 @@
 use std::collections::HashMap;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
+use risc0_circuit_recursion::LIFT_KECCAK_SEGMENT_PO2S;
 
-use super::{keccak::prove_keccak, ProverServer};
+use super::{
+    keccak::{prove_keccak, prove_keccak_seal},
+    ProverServer,
+};
 use crate::{
     claim::merge::Merge,
     host::{
-        client::prove::opts::ReceiptKind,
+        client::prove::{ensure_wrap_context, ensure_wrapped, opts::ReceiptKind},
         prove_info::ProveInfo,
         recursion::{identity_p254, join, lift, resolve},
         server::{exec::executor::ExecutorImpl, prove::union_peak::UnionPeak},
@@ -28,13 +32,13 @@ use crate::{
     mmr::MerkleMountainAccumulator,
     receipt::{InnerReceipt, SegmentReceipt, SuccinctReceipt},
     recursion::prove::{
-        join_povw, join_unwrap_povw, lift_povw, resolve_povw, resolve_unwrap_povw, union,
-        unwrap_povw,
+        join_povw, join_unwrap_povw, lift_keccak, lift_povw, resolve_keccak, resolve_povw,
+        resolve_unwrap_povw, union, unwrap_povw, wrap,
     },
     sha::Digestible,
     Assumption, AssumptionReceipt, CompositeReceipt, ExecutorEnv, InnerAssumptionReceipt,
-    MaybePruned, Output, PreflightResults, ProverOpts, Receipt, ReceiptClaim, Segment, Session,
-    UnionClaim, Unknown, VerifierContext, WorkClaim,
+    MaybePruned, Output, PreflightResults, ProveKeccakRequest, ProverOpts, Receipt, ReceiptClaim,
+    Segment, Session, UnionClaim, Unknown, VerifierContext, WorkClaim,
 };
 
 /// An implementation of a Prover that runs locally.
@@ -46,6 +50,29 @@ impl ProverImpl {
     /// Construct a [ProverImpl].
     pub fn new(opts: ProverOpts) -> Self {
         Self { opts }
+    }
+
+    /// End a session's succinct receipt in the wrap, check it against the session and under `ctx`,
+    /// and return it.
+    fn wrap_session(
+        &self,
+        ctx: &VerifierContext,
+        session: &Session,
+        succinct_receipt: &SuccinctReceipt<ReceiptClaim>,
+        work_receipt: Option<SuccinctReceipt<WorkClaim<ReceiptClaim>>>,
+    ) -> Result<ProveInfo> {
+        let wrapped = wrap(succinct_receipt)?;
+        check_claims(&session.claim()?, "wrapped", wrapped.claim.clone())?;
+        let receipt = Receipt::new(
+            InnerReceipt::Succinct(wrapped),
+            session.journal.clone().unwrap_or_default().bytes,
+        );
+        ensure_wrapped(&receipt, ctx)?;
+        Ok(ProveInfo {
+            receipt,
+            work_receipt: work_receipt.map(Into::into),
+            stats: session.stats(),
+        })
     }
 }
 
@@ -79,10 +106,19 @@ impl ProverServer for ProverImpl {
             supported `hashfn` values are: \"poseidon2\".",
             &self.opts.hashfn
         );
+        ensure!(
+            !self.opts.wrap || self.opts.receipt_kind == ReceiptKind::Succinct,
+            "the wrap applies only to succinct receipts"
+        );
+        if self.opts.wrap {
+            ensure_wrap_context(ctx)?;
+        }
 
         let mut segments = Vec::new();
+        let mut segment_po2s = Vec::new();
         for segment_ref in session.segments.iter() {
             let segment = segment_ref.resolve()?;
+            segment_po2s.push(segment.po2());
             for hook in &session.hooks {
                 hook.on_pre_prove_segment(&segment);
             }
@@ -117,6 +153,46 @@ impl ProverServer for ProverImpl {
             .composite_verifier_parameters()
             .ok_or_else(|| anyhow!("composite receipt verifier parameters missing from context"))?
             .digest();
+
+        // Under the wrap, one program resolves the guest's lone Keccak batch first, lifting the
+        // segment too when it is the only one; the other assumptions are resolved after it.
+        if self.opts.wrap && session.povw_job_id.is_none() {
+            if let Some((request, step)) = keccak_step(
+                &session.pending_keccaks,
+                &session.assumptions,
+                &segment_po2s,
+            ) {
+                let seal = prove_keccak_seal(request)?;
+                let conditional = match step {
+                    KeccakStep::LiftKeccak => {
+                        lift_keccak(&segments[0], &request.claim_digest, &seal, request.po2)?
+                    }
+                    KeccakStep::ResolveKeccak => {
+                        let continuation = self.composite_to_succinct(&CompositeReceipt {
+                            segments,
+                            assumption_receipts: Vec::new(),
+                            verifier_parameters,
+                        })?;
+                        resolve_keccak(&continuation, &request.claim_digest, &seal, request.po2)?
+                    }
+                };
+                let assumption_receipts = session.assumptions[1..]
+                    .iter()
+                    .map(|(_, receipt)| match receipt {
+                        AssumptionReceipt::Proven(receipt) => Ok(receipt.clone()),
+                        AssumptionReceipt::Unresolved(assumption) => {
+                            bail!("no receipt available for unresolved assumption: {assumption:#?}")
+                        }
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let resolved = <Self as super::Compress<ReceiptClaim>>::resolve_assumptions(
+                    self,
+                    conditional,
+                    &assumption_receipts,
+                )?;
+                return self.wrap_session(ctx, session, &resolved, None);
+            }
+        }
 
         let mut zkr_receipts = HashMap::new();
         let mut keccak_receipts: MerkleMountainAccumulator<UnionPeak> =
@@ -189,6 +265,9 @@ impl ProverServer for ProverImpl {
             }
             false => (self.composite_to_succinct(&composite_receipt)?, None),
         };
+        if self.opts.wrap {
+            return self.wrap_session(ctx, session, &succinct_receipt, work_receipt);
+        }
 
         if self.opts.receipt_kind == ReceiptKind::Succinct {
             let receipt = Receipt::new(
@@ -399,4 +478,38 @@ fn check_claims(
         );
     }
     Ok(())
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum KeccakStep {
+    LiftKeccak,
+    ResolveKeccak,
+}
+
+/// The guest names its Keccak batch last and the executor pushes each assumption to the head of the
+/// list, so a lone batch heads the assumptions. A later unresolved copy of it would need the batch's
+/// lifted receipt, which only the standard path makes.
+pub(super) fn keccak_step<'a>(
+    pending_keccaks: &'a [ProveKeccakRequest],
+    assumptions: &[(Assumption, AssumptionReceipt)],
+    segment_po2s: &[usize],
+) -> Option<(&'a ProveKeccakRequest, KeccakStep)> {
+    let ([request], [(head, AssumptionReceipt::Unresolved(_)), rest @ ..]) =
+        (pending_keccaks, assumptions)
+    else {
+        return None;
+    };
+    if head.claim != request.claim_digest || head.control_root != request.control_root {
+        return None;
+    }
+    if rest.iter().any(|(assumption, receipt)| {
+        matches!(receipt, AssumptionReceipt::Unresolved(_)) && assumption == head
+    }) {
+        return None;
+    }
+    let step = match segment_po2s {
+        [po2] if LIFT_KECCAK_SEGMENT_PO2S.contains(po2) => KeccakStep::LiftKeccak,
+        _ => KeccakStep::ResolveKeccak,
+    };
+    Some((request, step))
 }

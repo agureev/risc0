@@ -51,6 +51,11 @@ pub struct ProverOpts {
     /// Whether or not dev-mode is enabled. If enabled, fake receipts may be generated, and fake
     /// receipts will verify successfully.
     pub(crate) dev_mode: bool,
+
+    /// Whether a succinct receipt ends in the identity program at the wrap height. Underneath
+    /// it, the prover may use programs that only the wrap hides.
+    #[serde(default)]
+    pub(crate) wrap: bool,
 }
 
 /// An enumeration of receipt kinds that can be requested to be generated.
@@ -89,6 +94,7 @@ impl Default for ProverOpts {
             control_ids: ALLOWED_CONTROL_IDS.to_vec(),
             max_segment_po2: DEFAULT_MAX_PO2,
             dev_mode: crate::is_dev_mode_enabled_via_environment(),
+            wrap: false,
         }
     }
 }
@@ -111,6 +117,7 @@ impl ProverOpts {
                 .collect(),
             max_segment_po2: po2_max,
             dev_mode: crate::is_dev_mode_enabled_via_environment(),
+            wrap: false,
         }
     }
 
@@ -138,6 +145,7 @@ impl ProverOpts {
             control_ids: ALLOWED_CONTROL_IDS.to_vec(),
             max_segment_po2: DEFAULT_MAX_PO2,
             dev_mode: crate::is_dev_mode_enabled_via_environment(),
+            wrap: false,
         }
     }
 
@@ -151,6 +159,7 @@ impl ProverOpts {
             control_ids: ALLOWED_CONTROL_IDS.to_vec(),
             max_segment_po2: DEFAULT_MAX_PO2,
             dev_mode: crate::is_dev_mode_enabled_via_environment(),
+            wrap: false,
         }
     }
 
@@ -166,6 +175,7 @@ impl ProverOpts {
             control_ids: ALLOWED_CONTROL_IDS.to_vec(),
             max_segment_po2: DEFAULT_MAX_PO2,
             dev_mode: crate::is_dev_mode_enabled_via_environment(),
+            wrap: false,
         }
     }
 
@@ -222,6 +232,11 @@ impl ProverOpts {
     /// Returns `true` if dev-mode is enabled.
     pub fn dev_mode(&self) -> bool {
         self.dev_mode
+    }
+
+    /// Return [ProverOpts] with the wrap enabled or disabled.
+    pub fn with_wrap(self, wrap: bool) -> Self {
+        Self { wrap, ..self }
     }
 
     #[cfg(feature = "prove")]

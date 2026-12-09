@@ -16,8 +16,11 @@ use anyhow::{anyhow, bail, Result};
 use risc0_circuit_recursion::{
     control_id::{
         BN254_IDENTITY_CONTROL_ID, MIN_LIFT_PO2, POSEIDON2_CONTROL_IDS, SHA256_CONTROL_IDS,
+        WRAP_CONTROL_ID,
     },
+    lift_keccak_zkr,
     prove::Program,
+    resolve_keccak_zkr, RECURSION_WRAP_PO2,
 };
 use risc0_zkp::{core::digest::Digest, MAX_CYCLES_PO2};
 
@@ -53,6 +56,14 @@ pub fn lift(po2: usize, hashfn: &str) -> Result<(Program, Digest)> {
     }
 }
 
+pub fn lift_keccak(po2: usize, keccak_po2: usize, hashfn: &str) -> Result<(Program, Digest)> {
+    get_zkr(&lift_keccak_zkr(po2, keccak_po2), hashfn)
+}
+
+pub fn resolve_keccak(keccak_po2: usize, hashfn: &str) -> Result<(Program, Digest)> {
+    get_zkr(&resolve_keccak_zkr(keccak_po2), hashfn)
+}
+
 pub fn join(hashfn: &str) -> Result<(Program, Digest)> {
     get_zkr("join.zkr", hashfn)
 }
@@ -63,6 +74,13 @@ pub fn resolve(hashfn: &str) -> Result<(Program, Digest)> {
 
 pub fn identity(hashfn: &str) -> Result<(Program, Digest)> {
     get_zkr("identity.zkr", hashfn)
+}
+
+pub fn wrap() -> Result<(Program, Digest)> {
+    Ok((
+        risc0_circuit_recursion::prove::zkr::get_zkr("identity.zkr", RECURSION_WRAP_PO2)?,
+        WRAP_CONTROL_ID,
+    ))
 }
 
 pub fn union(hashfn: &str) -> Result<(Program, Digest)> {

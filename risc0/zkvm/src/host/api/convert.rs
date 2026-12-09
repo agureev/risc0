@@ -294,6 +294,7 @@ impl TryFrom<pb::api::ProverOpts> for ProverOpts {
                 .try_into()
                 .with_context(|| malformed_err("ProverOpts.max_segment_po2"))?,
             dev_mode: opts.is_dev_mode,
+            wrap: opts.wrap,
         })
     }
 }
@@ -307,6 +308,7 @@ impl From<ProverOpts> for pb::api::ProverOpts {
             control_ids: opts.control_ids.into_iter().map(Into::into).collect(),
             max_segment_po2: opts.max_segment_po2 as u64,
             is_dev_mode: opts.dev_mode,
+            wrap: opts.wrap,
         }
     }
 }

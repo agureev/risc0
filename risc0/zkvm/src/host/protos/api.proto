@@ -224,6 +224,7 @@ message ProverOpts {
   repeated base.Digest control_ids = 4;
   uint64 max_segment_po2 = 5;
   bool is_dev_mode = 6;
+  bool wrap = 7;
 }
 
 enum ReceiptKind {

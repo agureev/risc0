@@ -70,6 +70,7 @@ impl Prover for BonsaiProver {
         elf: &[u8],
         opts: &ProverOpts,
     ) -> Result<ProveInfo> {
+        ensure!(!opts.wrap, "Bonsai does not support the wrap");
         let client = Client::from_env(VERSION)?;
 
         // Compute the ImageID and upload the ELF binary
@@ -220,6 +221,7 @@ impl Prover for BonsaiProver {
     }
 
     fn compress(&self, opts: &ProverOpts, receipt: &Receipt) -> Result<Receipt> {
+        ensure!(!opts.wrap, "Bonsai does not support the wrap");
         match (&receipt.inner, opts.receipt_kind) {
             // Compression is a no-op when the requested kind is at least as large as the current.
             (InnerReceipt::Composite(_), ReceiptKind::Composite)

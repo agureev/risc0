@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Result};
 
-use super::{Executor, Prover, ProverOpts};
+use super::{
+    ensure_wrap_context, ensure_wrapped, ensure_wrapped_compression, Executor, Prover, ProverOpts,
+};
 use crate::{
     host::api::AssetRequest, ApiClient, Asset, ExecutorEnv, InnerReceipt, ProveInfo, Receipt,
     ReceiptKind, SessionInfo, VerifierContext,
@@ -47,12 +49,18 @@ impl Prover for ExternalProver {
         elf: &[u8],
         opts: &ProverOpts,
     ) -> Result<ProveInfo> {
+        if opts.wrap {
+            ensure_wrap_context(ctx)?;
+        }
         tracing::debug!("Launching {}", &self.r0vm_path.to_string_lossy());
 
         let client = ApiClient::new_sub_process(&self.r0vm_path)?;
         let binary = Asset::Inline(elf.to_vec().into());
         let prove_info = client.prove(&env, opts, binary)?;
         prove_info.receipt.verify_integrity_with_context(ctx)?;
+        if opts.wrap {
+            ensure_wrapped(&prove_info.receipt, ctx)?;
+        }
 
         Ok(prove_info)
     }
@@ -69,7 +77,7 @@ impl Prover for ExternalProver {
             | (
                 InnerReceipt::Groth16(_),
                 ReceiptKind::Composite | ReceiptKind::Succinct | ReceiptKind::Groth16,
-            ) => Ok(receipt.clone()),
+            ) if !opts.wrap => Ok(receipt.clone()),
             // Compression is always a no-op in dev mode
             (InnerReceipt::Fake { .. }, _) => {
                 ensure!(
@@ -80,7 +88,12 @@ impl Prover for ExternalProver {
             }
             (_, _) => {
                 let client = ApiClient::new_sub_process(&self.r0vm_path)?;
-                client.compress(opts, receipt.clone().try_into()?, AssetRequest::Inline)
+                let compressed =
+                    client.compress(opts, receipt.clone().try_into()?, AssetRequest::Inline)?;
+                if opts.wrap {
+                    ensure_wrapped_compression(&compressed, receipt, opts.dev_mode())?;
+                }
+                Ok(compressed)
             }
         }
     }

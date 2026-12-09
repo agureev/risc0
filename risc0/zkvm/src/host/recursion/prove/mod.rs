@@ -22,8 +22,9 @@ use std::{
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use risc0_binfmt::read_sha_halfs;
+use risc0_circuit_keccak::KECCAK_CONTROL_ROOT;
 use risc0_circuit_recursion::{
-    control_id::BN254_IDENTITY_CONTROL_ID,
+    control_id::{ALLOWED_CONTROL_ROOT, BN254_IDENTITY_CONTROL_ID},
     prove::{DigestKind, RecursionReceipt},
     CircuitImpl,
 };
@@ -79,6 +80,35 @@ pub fn lift(segment_receipt: &SegmentReceipt) -> Result<SuccinctReceipt<ReceiptC
     tracing::debug!("Proving lift finished: decoded claim = {claim_decoded:#?}");
 
     let claim = claim_decoded.merge(&segment_receipt.claim)?;
+
+    make_succinct_receipt(prover, receipt, claim)
+}
+
+/// Run the program that lifts an rv32im segment receipt and resolves its head assumption against
+/// the proof of the Keccak batch it names, in place of a lift, a Keccak lift and a resolve.
+pub fn lift_keccak(
+    segment_receipt: &SegmentReceipt,
+    keccak_claim: &Digest,
+    keccak_seal: &[u32],
+    keccak_po2: usize,
+) -> Result<SuccinctReceipt<ReceiptClaim>> {
+    tracing::debug!("Proving lift_keccak: claim = {:#?}", segment_receipt.claim);
+    let mut prover = Prover::new_lift_keccak(
+        segment_receipt,
+        keccak_claim,
+        keccak_seal,
+        keccak_po2,
+        ProverOpts::succinct(),
+    )?;
+
+    let receipt = prover.prover.run()?;
+    let claim_decoded = ReceiptClaim::decode(&mut receipt.out_stream())?;
+    tracing::debug!("Proving lift_keccak finished: decoded claim = {claim_decoded:#?}");
+
+    let claim = segment_receipt
+        .claim
+        .resolve(&MaybePruned::<Unknown>::Pruned(*keccak_claim))?
+        .merge(&claim_decoded)?;
 
     make_succinct_receipt(prover, receipt, claim)
 }
@@ -250,6 +280,42 @@ where
     make_succinct_receipt(prover, receipt, claim)
 }
 
+/// Run the program that resolves the head assumption of a conditional receipt against the proof
+/// of the Keccak batch it names, in place of a Keccak lift and a resolve.
+pub fn resolve_keccak(
+    conditional: &SuccinctReceipt<ReceiptClaim>,
+    keccak_claim: &Digest,
+    keccak_seal: &[u32],
+    keccak_po2: usize,
+) -> Result<SuccinctReceipt<ReceiptClaim>> {
+    tracing::debug!(
+        "Proving resolve_keccak: conditional.claim = {:#?}",
+        conditional.claim,
+    );
+
+    let mut prover = Prover::new_resolve_keccak(
+        conditional,
+        keccak_claim,
+        keccak_seal,
+        keccak_po2,
+        ProverOpts::succinct(),
+    )?;
+    let receipt = prover.prover.run()?;
+    let claim_decoded = ReceiptClaim::decode(&mut receipt.out_stream())?;
+    tracing::debug!("Proving resolve_keccak finished: decoded claim = {claim_decoded:#?}");
+
+    let claim = conditional
+        .claim
+        .as_value()
+        .context("conditional receipt claim is pruned")?
+        .resolve(&MaybePruned::<Unknown>::Pruned(*keccak_claim))
+        .context("failed to compute resolved claim")?
+        .merge(&claim_decoded)
+        .context("failed to merge resolved and decoded claims")?;
+
+    make_succinct_receipt(prover, receipt, claim)
+}
+
 /// Run the resolve program to remove an assumption from a conditional work claim receipt.
 ///
 /// Similar to [`resolve`], but operates on work claim receipts while preserving the work value
@@ -346,6 +412,20 @@ pub fn unwrap_povw(
 
     // Compute the expected claim and merge it with the decoded claim, checking that they match.
     let claim = MaybePruned::Value(claim_decoded).merge(&a.claim.as_value()?.claim)?;
+
+    make_succinct_receipt(prover, receipt, claim)
+}
+
+/// Prove the verification of a recursion receipt with the identity program at the wrap height,
+/// giving a receipt of the same claim whose control ID does not depend on the program that
+/// produced the input.
+pub fn wrap(inner: &SuccinctReceipt<ReceiptClaim>) -> Result<SuccinctReceipt<ReceiptClaim>> {
+    tracing::debug!("wrap");
+
+    let mut prover = Prover::new_wrap(inner)?;
+    let receipt = prover.prover.run()?;
+    let claim =
+        MaybePruned::Value(ReceiptClaim::decode(&mut receipt.out_stream())?).merge(&inner.claim)?;
 
     make_succinct_receipt(prover, receipt, claim)
 }
@@ -653,6 +733,47 @@ impl Prover {
         Ok(prover)
     }
 
+    /// Create a prover job for the program that lifts a segment receipt and resolves its head
+    /// assumption against the seal of the Keccak batch with the given claim.
+    #[stability::unstable]
+    pub fn new_lift_keccak(
+        segment: &SegmentReceipt,
+        keccak_claim: &Digest,
+        keccak_seal: &[u32],
+        keccak_po2: usize,
+        opts: ProverOpts,
+    ) -> Result<Self> {
+        let (head, tail, output) = check_resolve_assumption(
+            &MaybePruned::Value(segment.claim.clone()),
+            &MaybePruned::<Unknown>::Pruned(*keccak_claim),
+        )?;
+        let mut prover = Self::new_lift_inner(segment, opts, |po2, hashfn| {
+            zkr::lift_keccak(po2, keccak_po2, hashfn)
+        })?;
+        prover.add_keccak_proof(&head, keccak_seal)?;
+        prover.add_resolved_opening(&tail, &output);
+        Ok(prover)
+    }
+
+    /// Create a prover job for the program that resolves the head assumption of a conditional
+    /// receipt against the seal of the Keccak batch with the given claim.
+    pub(crate) fn new_resolve_keccak(
+        cond: &SuccinctReceipt<ReceiptClaim>,
+        keccak_claim: &Digest,
+        keccak_seal: &[u32],
+        keccak_po2: usize,
+        opts: ProverOpts,
+    ) -> Result<Self> {
+        let program = zkr::resolve_keccak(keccak_po2, &opts.hashfn)?;
+        Self::new_resolve_inner(
+            cond,
+            &MaybePruned::<Unknown>::Pruned(*keccak_claim),
+            program,
+            opts,
+            |prover, head| prover.add_keccak_proof(&head, keccak_seal),
+        )
+    }
+
     /// Initialize a recursion prover with the union program to compress two
     /// succinct receipts into one.
     ///
@@ -849,6 +970,16 @@ impl Prover {
         Self::new_identity_inner(a, program, opts)
     }
 
+    /// Create a prover job for the identity program at the wrap height over a receipt under the
+    /// default control root.
+    pub(crate) fn new_wrap(a: &SuccinctReceipt<ReceiptClaim>) -> Result<Self> {
+        ensure!(
+            a.control_root()? == ALLOWED_CONTROL_ROOT,
+            "receipt is not under the default control root"
+        );
+        Self::new_identity_inner(a, zkr::wrap()?, ProverOpts::succinct())
+    }
+
     /// Instantiate an identity program over a recursion receipt.
     fn new_identity_inner(
         a: &SuccinctReceipt<ReceiptClaim>,
@@ -889,6 +1020,16 @@ impl Prover {
     /// Add a digest to the input for the recursion program.
     fn add_input_digest(&mut self, digest: &Digest, kind: DigestKind) {
         self.prover.add_input_digest(digest, kind)
+    }
+
+    /// Add the seal of the Keccak batch that the head assumption names.
+    fn add_keccak_proof(&mut self, head: &Assumption, keccak_seal: &[u32]) -> Result<()> {
+        ensure!(
+            head.control_root == KECCAK_CONTROL_ROOT,
+            "head of assumptions list does not name the Keccak control root"
+        );
+        self.add_input(keccak_seal);
+        Ok(())
     }
 
     /// Add the opening of a resolved claim: the tail of its assumptions and its journal.

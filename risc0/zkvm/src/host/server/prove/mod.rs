@@ -24,6 +24,7 @@ pub(crate) mod union_peak;
 use std::rc::Rc;
 
 use anyhow::{anyhow, bail, ensure, Result};
+use risc0_circuit_recursion::control_id::WRAP_CONTROL_ID;
 use risc0_core::field::baby_bear::{BabyBear, Elem, ExtElem};
 use risc0_groth16::prove::shrink_wrap;
 use risc0_zkp::hal::{CircuitHal, Hal};
@@ -31,7 +32,9 @@ use risc0_zkp::hal::{CircuitHal, Hal};
 use self::{dev_mode::DevModeProver, prover_impl::ProverImpl};
 use crate::{
     claim::{receipt::UnionClaim, Unknown},
-    host::prove_info::ProveInfo,
+    host::{
+        client::prove::ensure_wrapped_compression, prove_info::ProveInfo, recursion::prove::wrap,
+    },
     receipt::{
         CompositeReceipt, Groth16Receipt, Groth16ReceiptVerifierParameters, InnerAssumptionReceipt,
         InnerReceipt, SegmentReceipt, SuccinctReceipt,
@@ -208,9 +211,13 @@ pub trait ProverServer: private::Sealed {
     ///
     /// The requested target representation is determined by the [ReceiptKind] specified on the
     /// provided [ProverOpts]. If the receipt is already at least as compressed as the requested
-    /// kind, this is a no-op.
+    /// kind, this is a no-op. With the wrap, a succinct receipt that does not end in it is wrapped.
     fn compress(&self, opts: &ProverOpts, receipt: &Receipt) -> Result<Receipt> {
-        match &receipt.inner {
+        ensure!(
+            !opts.wrap || opts.receipt_kind == ReceiptKind::Succinct,
+            "the wrap applies only to succinct receipts"
+        );
+        let compressed: Result<Receipt> = match &receipt.inner {
             InnerReceipt::Composite(inner) => match opts.receipt_kind {
                 ReceiptKind::Composite => Ok(receipt.clone()),
                 ReceiptKind::Succinct => {
@@ -251,7 +258,21 @@ pub trait ProverServer: private::Sealed {
                 );
                 Ok(receipt.clone())
             }
+        };
+        let compressed = compressed?;
+        if !opts.wrap {
+            return Ok(compressed);
         }
+        let wrapped = match &compressed.inner {
+            InnerReceipt::Succinct(inner) if inner.control_id != WRAP_CONTROL_ID => Receipt::new(
+                InnerReceipt::Succinct(wrap(inner)?),
+                compressed.journal.bytes.clone(),
+            ),
+            InnerReceipt::Groth16(_) => bail!("a Groth16 receipt cannot be wrapped"),
+            _ => compressed,
+        };
+        ensure_wrapped_compression(&wrapped, receipt, opts.dev_mode())?;
+        Ok(wrapped)
     }
 }
 

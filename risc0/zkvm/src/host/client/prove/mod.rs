@@ -23,7 +23,8 @@ pub(crate) mod opts;
 use core::ops::Deref;
 use std::{path::PathBuf, rc::Rc};
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, ensure, Result};
+use risc0_circuit_recursion::control_id::WRAP_CONTROL_ID;
 
 #[cfg(feature = "bonsai")]
 use self::bonsai::BonsaiProver;
@@ -31,7 +32,8 @@ use self::bonsai::BonsaiProver;
 use self::{default::DefaultProver, external::ExternalProver, opts::ProverOpts};
 
 use crate::{
-    get_version, host::prove_info::ProveInfo, ExecutorEnv, Receipt, SessionInfo, VerifierContext,
+    get_version, host::prove_info::ProveInfo, sha::Digestible, ExecutorEnv, InnerReceipt,
+    MaybePruned, Receipt, SessionInfo, SuccinctReceiptVerifierParameters, VerifierContext,
 };
 
 /// A Prover can execute a given ELF binary and produce a
@@ -278,4 +280,65 @@ pub(crate) fn get_r0vm_path() -> Result<PathBuf> {
     }
 
     Ok("r0vm".into())
+}
+
+/// Fails unless the receipt ends in the wrap and verifies under `ctx`: in full when its claim is
+/// open, by its seal and claim digest when the claim is pruned. A fake receipt passes only in dev
+/// mode.
+pub(crate) fn ensure_wrapped(receipt: &Receipt, ctx: &VerifierContext) -> Result<()> {
+    if let InnerReceipt::Fake(_) = receipt.inner {
+        ensure!(
+            ctx.dev_mode(),
+            "a fake receipt cannot end in the wrap outside dev mode"
+        );
+        return Ok(());
+    }
+    let succinct = receipt.inner.succinct()?;
+    ensure!(
+        succinct.control_id == WRAP_CONTROL_ID,
+        "the receipt does not end in the wrap"
+    );
+    match &succinct.claim {
+        MaybePruned::Value(_) => receipt.verify_integrity_with_context(ctx)?,
+        MaybePruned::Pruned(_) => {
+            ensure!(
+                receipt.inner.verifier_parameters() == receipt.metadata.verifier_parameters,
+                "the receipt's metadata does not match its seal"
+            );
+            succinct.verify_integrity_with_context(ctx)?;
+        }
+    }
+    Ok(())
+}
+
+/// Fails unless compressing `input` ended in the wrap with the same claim and journal.
+pub(crate) fn ensure_wrapped_compression(
+    output: &Receipt,
+    input: &Receipt,
+    dev_mode: bool,
+) -> Result<()> {
+    ensure_wrapped(output, &VerifierContext::default().with_dev_mode(dev_mode))?;
+    ensure!(
+        output.claim()?.digest() == input.claim()?.digest()
+            && output.journal.bytes == input.journal.bytes,
+        "the wrap changed the receipt's claim or journal"
+    );
+    Ok(())
+}
+
+/// The wrap exists only under the default succinct verifier parameters, and verifies with the
+/// Poseidon2 hash suite.
+pub(crate) fn ensure_wrap_context(ctx: &VerifierContext) -> Result<()> {
+    ensure!(
+        ctx.succinct_verifier_parameters
+            .as_ref()
+            .map(|params| params.digest())
+            == Some(SuccinctReceiptVerifierParameters::default().digest()),
+        "the wrap needs the default succinct verifier parameters"
+    );
+    ensure!(
+        ctx.suites.contains_key("poseidon2"),
+        "the wrap needs the Poseidon2 hash suite"
+    );
+    Ok(())
 }

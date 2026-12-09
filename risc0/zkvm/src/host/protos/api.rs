@@ -430,6 +430,8 @@ pub struct ProverOpts {
     pub max_segment_po2: u64,
     #[prost(bool, tag = "6")]
     pub is_dev_mode: bool,
+    #[prost(bool, tag = "7")]
+    pub wrap: bool,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]

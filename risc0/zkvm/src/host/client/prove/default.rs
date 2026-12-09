@@ -20,7 +20,7 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{bail, Context as _, Result};
+use anyhow::{bail, ensure, Context as _, Result};
 
 use crate::{
     rpc::{JobInfo, JobStatus, ProofRequest},
@@ -84,8 +84,9 @@ impl Prover for DefaultProver {
         env: ExecutorEnv<'_>,
         _ctx: &VerifierContext,
         elf: &[u8],
-        _opts: &ProverOpts,
+        opts: &ProverOpts,
     ) -> Result<ProveInfo> {
+        ensure!(!opts.wrap, "the actor prover does not support the wrap");
         let proof_request = ProofRequest {
             binary: elf.to_vec(),
             input: env.input,
