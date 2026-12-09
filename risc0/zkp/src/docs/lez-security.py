@@ -132,6 +132,7 @@ def main():
                         help="actual Keccak heights, one per accelerator batch")
     parser.add_argument("--segments", type=int, default=1, help="total RV32IM proofs in the receipt DAG")
     parser.add_argument("--recursions", type=int, default=1, help="total recursion proofs in the receipt DAG")
+    parser.add_argument("--wrap", action="store_true", help="add the identity wrap at its own height")
     parser.add_argument("--terms", action="store_true")
     args = parser.parse_args()
     if args.heights and args.segments != 1:
@@ -151,10 +152,13 @@ def main():
         for height, count in sorted(Counter(args.keccak_heights).items())
     ]
     rec = profile("recursion", RECURSION, constant(RECURSION / "lib.rs", "RECURSION_PO2"), args.terms)
+    wrap = (profile("recursion", RECURSION, constant(RECURSION / "lib.rs", "RECURSION_WRAP_PO2"), args.terms)
+            if args.wrap else (0, 0))
     for i, label in enumerate(("raw", "work-weighted")):
-        total = sum(count * proof[i] for count, proof in segments + keccak) + args.recursions * rec[i]
+        total = (sum(count * proof[i] for count, proof in segments + keccak)
+                 + args.recursions * rec[i] + wrap[i])
         print(f"{sum(heights.values())} segments + {len(args.keccak_heights)} Keccak + "
-              f"{args.recursions} recursions: {bits(total):.3f} {label} bits")
+              f"{args.recursions} recursions{' + wrap' if args.wrap else ''}: {bits(total):.3f} {label} bits")
     print("Conditional arithmetic ledger only. See lez-security.md for outstanding reductions and ZK.")
 
 
