@@ -29,34 +29,42 @@ use crate::{
     receipt::SuccinctReceipt, Unknown,
 };
 
-/// Generate a keccak proof that has been lifted.
-pub(crate) fn prove_keccak(request: &ProveKeccakRequest) -> Result<SuccinctReceipt<Unknown>> {
+/// Generate a keccak proof of the requested claim.
+pub(crate) fn prove_keccak_seal(request: &ProveKeccakRequest) -> Result<Vec<u32>> {
     ensure!(
         request.control_root == KECCAK_CONTROL_ROOT,
         "guest requests Keccak control root {}, prover supports {KECCAK_CONTROL_ROOT}",
         request.control_root
     );
+    let prover = keccak_prover()?;
+    let seal = prover.prove(&request.input, request.po2)?;
+
+    let claim_digest: Digest = read_sha_halfs(&mut VecDeque::from_iter(
+        bytemuck::checked::cast_slice::<_, BabyBearElem>(&seal[0..DIGEST_SHORTS])
+            .iter()
+            .copied()
+            .map(u32::from),
+    ))?;
+
+    ensure!(
+        request.claim_digest == claim_digest,
+        "keccak claim digest mismatch, expected: {:?}, actual: {claim_digest:?}",
+        request.claim_digest
+    );
+
+    // Make sure we have a valid seal so we can fail early if anything went wrong
+    prover.verify(&seal)?;
+
+    Ok(seal)
+}
+
+/// Generate a keccak proof that has been lifted.
+pub(crate) fn prove_keccak(request: &ProveKeccakRequest) -> Result<SuccinctReceipt<Unknown>> {
     let zkr_input = {
-        let prover = keccak_prover()?;
-        let seal = prover.prove(&request.input, request.po2)?;
+        let seal = prove_keccak_seal(request)?;
 
-        let claim_digest: Digest = read_sha_halfs(&mut VecDeque::from_iter(
-            bytemuck::checked::cast_slice::<_, BabyBearElem>(&seal[0..DIGEST_SHORTS])
-                .iter()
-                .copied()
-                .map(u32::from),
-        ))?;
-
-        ensure!(
-            request.claim_digest == claim_digest,
-            "keccak claim digest mismatch, expected: {:?}, actual: {claim_digest:?}",
-            request.claim_digest
-        );
-
-        // Make sure we have a valid seal so we can fail early if anything went wrong
-        prover.verify(&seal)?;
-
-        let claim_sha_input = claim_digest
+        let claim_sha_input = request
+            .claim_digest
             .as_words()
             .iter()
             .copied()
