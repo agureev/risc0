@@ -46,7 +46,10 @@ use risc0_zkp::{
 /// Trace height for recursion proofs consumed by the LEZ lift, join and resolve predicates.
 pub const RECURSION_PO2: usize = 20;
 
-/// Independent random rows reserved in each private recursion column at this height.
+/// Height at which the identity program is run as the last step of a receipt.
+pub const RECURSION_WRAP_PO2: usize = 19;
+
+/// Independent random rows reserved in each private recursion column from the wrap height up.
 pub const RECURSION_ZK_CYCLES: usize = 32768;
 
 pub const REGISTER_GROUP_ACCUM: usize = 0;

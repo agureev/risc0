@@ -55,7 +55,7 @@ pub use self::program::Program;
 const RECURSION_CODE_SIZE: usize = 23;
 
 pub(super) fn blinding_rows(po2: usize) -> usize {
-    if po2 >= crate::RECURSION_PO2 {
+    if po2 >= crate::RECURSION_WRAP_PO2 {
         crate::RECURSION_ZK_CYCLES
     } else {
         risc0_zkp::ZK_CYCLES
