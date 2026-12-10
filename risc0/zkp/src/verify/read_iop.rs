@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use alloc::boxed::Box;
+use core::ops::Range;
 
 use risc0_core::field::{Elem, Field};
 
@@ -20,7 +21,7 @@ use crate::{
     core::{
         digest::{Digest, DIGEST_WORDS},
         hash::{
-            sha::{Impl, Sha256},
+            sha::{Impl, Sha256, SHA256_INIT},
             Rng, RngFactory,
         },
     },
@@ -32,12 +33,31 @@ pub(crate) fn pow_seed<F: Field>(rng: &mut dyn Rng<F>) -> [u32; DIGEST_WORDS] {
     core::array::from_fn(|_| F::Elem::as_u32_slice(core::slice::from_ref(&rng.random_elem()))[0])
 }
 
+/// Where the nonce sits in the proof-of-work block.
+pub(crate) const POW_NONCE: Range<usize> = 32..36;
+
+/// The single SHA-256 block of a proof-of-work message: the seed's eight raw little-endian words
+/// and the little-endian nonce, then SHA-256 padding with the big-endian bit length.
+pub(crate) fn pow_block(seed: &[u32; DIGEST_WORDS], nonce: u32) -> [u8; 64] {
+    let mut block = [0; 64];
+    for (slot, word) in block[..POW_NONCE.start].chunks_exact_mut(4).zip(seed) {
+        slot.copy_from_slice(&word.to_le_bytes());
+    }
+    block[POW_NONCE].copy_from_slice(&nonce.to_le_bytes());
+    block[POW_NONCE.end] = 0x80;
+    block[56..].copy_from_slice(&(POW_NONCE.end as u64 * 8).to_be_bytes());
+    block
+}
+
 /// Whether SHA-256(seed ‖ nonce) starts with `bits` zero bits.
 pub(crate) fn pow_ok(seed: &[u32; DIGEST_WORDS], nonce: u32, bits: usize) -> bool {
-    let mut input = [0; DIGEST_WORDS + 1];
-    input[..DIGEST_WORDS].copy_from_slice(&seed.map(u32::to_le));
-    input[DIGEST_WORDS] = nonce.to_le();
-    let digest = Impl::hash_words(&input);
+    let block = pow_block(seed, nonce);
+    let (low, high) = block.split_at(32);
+    let digest = Impl::compress(
+        &SHA256_INIT,
+        &Digest::try_from(low).unwrap(),
+        &Digest::try_from(high).unwrap(),
+    );
     let head = u32::from_be_bytes(digest.as_bytes()[..4].try_into().unwrap());
     head.leading_zeros() as usize >= bits
 }

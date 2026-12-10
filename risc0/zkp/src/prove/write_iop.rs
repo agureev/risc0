@@ -22,22 +22,15 @@ use crate::{
         digest::{Digest, DIGEST_WORDS},
         hash::{sha::SHA256_INIT, Rng, RngFactory},
     },
-    verify::pow_seed,
+    verify::{pow_block, pow_seed, POW_NONCE},
 };
 
-// SHA-256 of eight raw little-endian field words and a little-endian nonce
-// fits in one block, including the SHA-256 padding and big-endian bit length.
 fn grind_nonce(seed: &[u32; DIGEST_WORDS], bits: usize) -> u32 {
-    let mut block = GenericArray::default();
-    for (slot, word) in block[..32].chunks_exact_mut(4).zip(seed) {
-        slot.copy_from_slice(&word.to_le_bytes());
-    }
-    block[36] = 0x80;
-    block[56..].copy_from_slice(&(36u64 * 8).to_be_bytes());
+    let mut block = GenericArray::clone_from_slice(&pow_block(seed, 0));
     let initial = <[u32; DIGEST_WORDS]>::from(SHA256_INIT).map(u32::from_be);
     (0..=u32::MAX)
         .find(|nonce| {
-            block[32..36].copy_from_slice(&nonce.to_le_bytes());
+            block[POW_NONCE].copy_from_slice(&nonce.to_le_bytes());
             let mut state = initial;
             sha2::compress256(&mut state, core::slice::from_ref(&block));
             state[0].leading_zeros() as usize >= bits
