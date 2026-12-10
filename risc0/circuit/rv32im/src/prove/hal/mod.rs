@@ -25,7 +25,6 @@ use risc0_zkp::{
     field::Elem as _,
     hal::{Buffer, CircuitHal, Hal},
     prove::Prover,
-    GRIND_LOOKUP_BITS,
 };
 
 use super::{
@@ -210,9 +209,8 @@ where
                 prover.commit_group(REGISTER_GROUP_CODE, code);
                 prover.commit_group(REGISTER_GROUP_DATA, data);
 
-                prover.iop().grind(GRIND_LOOKUP_BITS);
                 // Make the mixing values
-                let mix: [Val; REGCOUNT_MIX] = std::array::from_fn(|_| prover.iop().random_elem());
+                let mix: [Val; REGCOUNT_MIX] = prover.lookup_mix();
 
                 let mix = witgen.accum(hal.as_ref(), circuit_hal.as_ref(), &mix)?;
 

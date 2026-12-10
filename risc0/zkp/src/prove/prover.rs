@@ -22,7 +22,7 @@ use crate::{
     hal::{Buffer, CircuitHal, Hal},
     prove::{fri::fri_prove, poly_group::PolyGroup, write_iop::WriteIOP},
     taps::TapSet,
-    GRIND_DEEP_BITS, GRIND_FRI_MIX_BITS, GRIND_POLY_MIX_BITS, INV_RATE,
+    GRIND_DEEP_BITS, GRIND_FRI_MIX_BITS, GRIND_LOOKUP_BITS, GRIND_POLY_MIX_BITS, INV_RATE,
 };
 
 /// Object to generate a zero-knowledge proof of the execution of some circuit.
@@ -57,6 +57,12 @@ impl<'a, H: Hal> Prover<'a, H> {
     /// Accesses the prover's IOP to commit or read random data.
     pub fn iop(&mut self) -> &mut WriteIOP<H::Field> {
         &mut self.iop
+    }
+
+    /// Grinds for the lookup challenge, then draws the lookup mixing values.
+    pub fn lookup_mix<const N: usize>(&mut self) -> [H::Elem; N] {
+        self.iop.grind(GRIND_LOOKUP_BITS);
+        core::array::from_fn(|_| self.iop.random_elem())
     }
 
     /// Sets the number of cycles to 2^po2.  This must be called
