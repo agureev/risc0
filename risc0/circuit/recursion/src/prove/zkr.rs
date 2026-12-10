@@ -90,7 +90,31 @@ fn extract_zkr(section: ZkrSection, name: &str) -> Result<Vec<u32>> {
 
 #[cfg(test)]
 mod tests {
+    use risc0_zkp::core::hash::poseidon2::Poseidon2HashSuite;
+
     use super::*;
+    use crate::{
+        control_id::{POSEIDON2_CONTROL_IDS, WRAP_CONTROL_ID},
+        RECURSION_PO2, RECURSION_WRAP_PO2,
+    };
+
+    // The verifier trusts these tables; each entry must be the shipped program's control ID.
+    #[test]
+    fn control_ids_match_the_shipped_programs() {
+        let control_id = |name, po2| {
+            get_zkr(name, po2)
+                .unwrap()
+                .compute_control_id(Poseidon2HashSuite::new_suite())
+                .unwrap()
+        };
+        for (name, expected) in POSEIDON2_CONTROL_IDS {
+            assert_eq!(control_id(name, RECURSION_PO2), expected, "{name}");
+        }
+        assert_eq!(
+            control_id("identity.zkr", RECURSION_WRAP_PO2),
+            WRAP_CONTROL_ID
+        );
+    }
 
     #[test]
     fn names_sorted_and_in_right_section() {
