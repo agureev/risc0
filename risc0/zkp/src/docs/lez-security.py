@@ -150,7 +150,7 @@ def main():
         (count, profile("keccak", ROOT / "risc0/circuit/keccak/src/zirgen", height, args.terms))
         for height, count in sorted(Counter(args.keccak_heights).items())
     ]
-    rec = profile("recursion", RECURSION, constant(ZKP, "RECURSION_PO2"), args.terms)
+    rec = profile("recursion", RECURSION, constant(RECURSION / "lib.rs", "RECURSION_PO2"), args.terms)
     for i, label in enumerate(("raw", "work-weighted")):
         total = sum(count * proof[i] for count, proof in segments + keccak) + args.recursions * rec[i]
         print(f"{sum(heights.values())} segments + {len(args.keccak_heights)} Keccak + "

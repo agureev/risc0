@@ -43,7 +43,8 @@ use risc0_zkp::{
     taps::TapSet,
 };
 
-pub use risc0_zkp::RECURSION_PO2;
+/// Trace height for recursion proofs consumed by the LEZ lift, join and resolve predicates.
+pub const RECURSION_PO2: usize = 20;
 
 /// Independent random rows reserved in each private recursion column at this height.
 pub const RECURSION_ZK_CYCLES: usize = 32768;

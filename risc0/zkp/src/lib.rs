@@ -37,9 +37,6 @@ pub const MIN_CYCLES: usize = 1 << MIN_CYCLES_PO2; // 8K
 pub const MAX_CYCLES_PO2: usize = 24;
 pub const MAX_CYCLES: usize = 1 << MAX_CYCLES_PO2; // 16M
 
-/// Trace height for recursion proofs consumed by the LEZ lift, join and resolve predicates.
-pub const RECURSION_PO2: usize = 20;
-
 /// FRI openings in the LEZ transcript. See `risc0/zkp/src/docs/lez-security.md`.
 pub const QUERIES: usize = 136;
 /// Proof-of-work bits ground before the lookup mix is drawn.

@@ -28,7 +28,8 @@ pub const KECCAK_DEFAULT_PO2: usize = 18;
 
 pub const KECCAK_PO2_RANGE: core::ops::RangeInclusive<usize> = 14..=18;
 
-pub use risc0_zkp::RECURSION_PO2;
+#[cfg(not(target_os = "zkvm"))]
+pub use risc0_circuit_recursion::RECURSION_PO2;
 
 pub const KECCAK_PERMUTE_CYCLES: usize = 200;
 
