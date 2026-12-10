@@ -169,6 +169,36 @@ mod tests {
         assert_eq!(writer.random_ext_elem(), next);
     }
 
+    // The other grind heights of the schedule, from the transcript of the vector above: the nonce
+    // halves, then the next challenge. Zirgen's LezPowTranscript test checks the same vectors.
+    #[test]
+    fn grind_vectors_at_each_scheduled_height() {
+        let suite = Poseidon2HashSuite::new_suite();
+        let commitment = Digest::new([1, 2, 3, 4, 5, 6, 7, 8]);
+        for (bits, halves, next) in [
+            (10, [819, 0], [898837937, 1106143056, 365598287, 1352772543]),
+            (
+                13,
+                [6628, 0],
+                [1078585438, 931231116, 271290803, 1856979312],
+            ),
+            (
+                16,
+                [21585, 0],
+                [1915126297, 860940747, 216591799, 1581377764],
+            ),
+        ] {
+            let mut writer = WriteIOP::new(suite.rng.as_ref());
+            writer.commit(&commitment);
+            writer.grind(bits);
+            assert_eq!(writer.proof, halves, "{bits} bits");
+            let mut reader = ReadIOP::new(&halves, suite.rng.as_ref());
+            reader.commit(&commitment);
+            reader.verify_pow(bits).unwrap();
+            assert_eq!(reader.random_ext_elem().to_u32_words(), next, "{bits} bits");
+        }
+    }
+
     #[test]
     fn zero_difficulty_leaves_transcript_untouched() {
         let suite = Poseidon2HashSuite::new_suite();
