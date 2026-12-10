@@ -338,6 +338,12 @@ trait Compress<Claim> {
         &self,
         composite_receipt: &CompositeReceipt,
     ) -> anyhow::Result<SuccinctReceipt<Claim>>;
+
+    fn resolve_assumptions(
+        &self,
+        conditional: SuccinctReceipt<Claim>,
+        assumption_receipts: &[InnerAssumptionReceipt],
+    ) -> anyhow::Result<SuccinctReceipt<Claim>>;
 }
 
 impl<P, Claim> Compress<Claim> for P
@@ -372,8 +378,16 @@ where
             })?;
 
         // Compress assumptions and resolve them to get the final succinct receipt.
-        composite_receipt.assumption_receipts.iter().try_fold(
-            continuation_receipt,
+        self.resolve_assumptions(continuation_receipt, &composite_receipt.assumption_receipts)
+    }
+
+    fn resolve_assumptions(
+        &self,
+        conditional: SuccinctReceipt<Claim>,
+        assumption_receipts: &[InnerAssumptionReceipt],
+    ) -> anyhow::Result<SuccinctReceipt<Claim>> {
+        assumption_receipts.iter().try_fold(
+            conditional,
             |conditional: SuccinctReceipt<Claim>, assumption: &InnerAssumptionReceipt| match assumption {
                 InnerAssumptionReceipt::Succinct(assumption) => self.resolve(&conditional, assumption),
                 InnerAssumptionReceipt::Composite(assumption) => {
