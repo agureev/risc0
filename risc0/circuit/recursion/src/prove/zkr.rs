@@ -47,7 +47,8 @@ fn sorted_names() -> Vec<(ZkrSection, &'static str)> {
     names
 }
 
-/// Lifts and control predicates are packaged separately.
+/// The zkrs are split across two crates to stay under the crates.io size
+/// limit: the lifts in one, everything else (join, resolve, etc.) in the other.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ZkrSection {
     Lift,

@@ -24,7 +24,7 @@ pub mod zkr;
 
 use std::{collections::VecDeque, fmt::Debug, rc::Rc};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use cfg_if::cfg_if;
 use risc0_core::scope;
 use risc0_zkp::{
@@ -251,9 +251,7 @@ where
 
         let mut preflight = Preflight::new(input);
         for (cycle, row) in program.code_by_row().enumerate() {
-            preflight.step(cycle, row).with_context(|| {
-                format!("recursion instruction {cycle} of {}", program.code_rows())
-            })?;
+            preflight.step(cycle, row)?
         }
 
         Ok(preflight)

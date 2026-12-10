@@ -26,7 +26,7 @@ use risc0_zkp::{
         metal::{BufferImpl as MetalBuffer, KernelArg, MetalHal, MetalHash},
         AccumPreflight, Buffer as _, CircuitHal,
     },
-    INV_RATE,
+    INV_RATE, ZK_CYCLES,
 };
 
 const METAL_LIB: &[u8] = include_bytes!(env!("RECURSION_METAL_PATH"));
@@ -119,7 +119,7 @@ impl<MH: MetalHash> CircuitHal<MetalHal<MH>> for MetalCircuitHal<MH> {
         accum: &MetalBuffer<BabyBearElem>,
         steps: usize,
     ) {
-        let count = steps - super::super::blinding_rows(steps.ilog2() as usize);
+        let count = steps - ZK_CYCLES;
 
         let wom = vec![BabyBearExtElem::ONE; steps];
         let wom = MetalBuffer::copy_from("wom", &self.hal.device, self.hal.cmd_queue.clone(), &wom);
