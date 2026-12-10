@@ -22,8 +22,10 @@ use liblzma::{
     stream::{Check, Filters, LzmaOptions, Stream},
     write::XzEncoder,
 };
+use risc0_circuit_keccak::KECCAK_PO2_RANGE;
 
 const XZ_COMPRESS_LEVEL: u32 = 9;
+const KECCAK_XZ_COMPRESS_LEVEL: u32 = 3;
 
 /// Pack a directory of recursion programs (zkrs) into the zkrs crates.
 ///
@@ -33,6 +35,9 @@ const XZ_COMPRESS_LEVEL: u32 = 9;
 pub struct PackZkrs {
     /// Directory holding the `.zkr` files, e.g. an unpacked `recursion_zkr.zip`.
     src_dir: PathBuf,
+    /// Directory holding the Keccak lift `.zkr` files, to compress into the Keccak circuit crate.
+    #[arg(long)]
+    keccak_dir: Option<PathBuf>,
 }
 
 impl PackZkrs {
@@ -55,29 +60,59 @@ impl PackZkrs {
             .partition(|path| file_name(path).starts_with("lift_"));
 
         let pwd = std::env::current_dir().unwrap();
-        create_tar_xz(&pwd.join("risc0/circuit/recursion-zkrs/src"), &lifts);
-        create_tar_xz(
-            &pwd.join("risc0/circuit/recursion-control-zkrs/src"),
-            &control,
-        );
+        let keccak: Vec<(File, PathBuf)> = match &self.keccak_dir {
+            Some(keccak_dir) => KECCAK_PO2_RANGE
+                .map(|po2| {
+                    let name = format!("keccak_lift_{po2}.zkr");
+                    (
+                        File::open(keccak_dir.join(&name)).unwrap(),
+                        pwd.join(format!("risc0/circuit/keccak/src/prove/{name}.xz")),
+                    )
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+
+        // Every output replaces its tracked file only once all are written, so a failure leaves
+        // the tracked files untouched.
+        let mut written = vec![
+            create_tar_xz(&pwd.join("risc0/circuit/recursion-zkrs/src"), &lifts),
+            create_tar_xz(
+                &pwd.join("risc0/circuit/recursion-control-zkrs/src"),
+                &control,
+            ),
+        ];
+        for (mut src, dst) in keccak {
+            tracing::info!("Writing {}", dst.display());
+            let stream = xz_stream(KECCAK_XZ_COMPRESS_LEVEL);
+            let mut xz = XzEncoder::new_stream(File::create(staged(&dst)).unwrap(), stream);
+            std::io::copy(&mut src, &mut xz).unwrap();
+            xz.finish().unwrap();
+            written.push(dst);
+        }
+        for dst in written {
+            std::fs::rename(staged(&dst), &dst).unwrap();
+        }
     }
+}
+
+/// Where an output is written before it replaces `dst`.
+fn staged(dst: &Path) -> PathBuf {
+    dst.with_file_name(format!("{}.tmp", file_name(dst)))
 }
 
 fn file_name(path: &Path) -> &str {
     path.file_name().unwrap().to_str().unwrap()
 }
 
-fn create_tar_xz(tar_xz_parent: &Path, files: &[&PathBuf]) {
+fn create_tar_xz(tar_xz_parent: &Path, files: &[&PathBuf]) -> PathBuf {
     let dst = tar_xz_parent.join("zkrs.tar.xz");
     tracing::info!("Writing {} zkrs to {}", files.len(), dst.display());
-    // Adjacent recursion instructions have 23 u32 control columns. XZ's
-    // reversible delta filter compares bytes in the same column in adjacent rows.
-    const ROW_BYTES: u8 = 23 * 4;
-    let mut filters = Filters::new();
-    filters.delta_properties(&[ROW_BYTES - 1]).unwrap();
-    filters.lzma2(&LzmaOptions::new_preset(XZ_COMPRESS_LEVEL).unwrap());
-    let stream = Stream::new_stream_encoder(&filters, Check::Crc64).unwrap();
-    let mut tar = tar::Builder::new(XzEncoder::new_stream(File::create(&dst).unwrap(), stream));
+    let stream = xz_stream(XZ_COMPRESS_LEVEL);
+    let mut tar = tar::Builder::new(XzEncoder::new_stream(
+        File::create(staged(&dst)).unwrap(),
+        stream,
+    ));
     for file in files {
         let data = File::open(file).unwrap();
         // Fixed metadata so that packing the same zkrs gives the same bytes.
@@ -89,4 +124,15 @@ fn create_tar_xz(tar_xz_parent: &Path, files: &[&PathBuf]) {
         tar.append_data(&mut header, file_name(file), data).unwrap();
     }
     tar.into_inner().unwrap().finish().unwrap();
+    dst
+}
+
+fn xz_stream(preset: u32) -> Stream {
+    // Adjacent recursion instructions have 23 u32 control columns. XZ's
+    // reversible delta filter compares bytes in the same column in adjacent rows.
+    const ROW_BYTES: u8 = 23 * 4;
+    let mut filters = Filters::new();
+    filters.delta_properties(&[ROW_BYTES - 1]).unwrap();
+    filters.lzma2(&LzmaOptions::new_preset(preset).unwrap());
+    Stream::new_stream_encoder(&filters, Check::Crc64).unwrap()
 }

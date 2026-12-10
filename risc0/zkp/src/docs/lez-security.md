@@ -57,21 +57,18 @@ At height 20 there are three FRI folds, 256 final extension coefficients and 643
 
 ## Rebuild the predicates
 
-Use Zirgen commit `37d5d7c49b98cba9065bbf2d4fa73a53d05507a6` (v3.1.0) and Bazel 6.0.0. With `RISC0` and `ZIRGEN` set to absolute paths to the two checkouts, run the following in a fresh Zirgen checkout. The four patches, applied in order, contain the recursive transcript, typed SHA compression, the matching protocol parameters, a fixed-vector test and per-program generation.
+Use the Zirgen commit in `risc0/circuit/recursion/zirgen-revision` (v3.1.0) and Bazel 6.0.0. With `RISC0` and `ZIRGEN` set to absolute paths to the two checkouts, run the following in a fresh Zirgen checkout. The four patches, applied in order, contain the recursive transcript, typed SHA compression, the matching protocol parameters, a fixed-vector test and per-program generation.
 
 ```sh
+git -C "$ZIRGEN" checkout "$(cat "$RISC0/risc0/circuit/recursion/zirgen-revision")"
 git -C "$ZIRGEN" apply "$RISC0"/risc0/circuit/recursion/zirgen-lez-*.patch
 cd "$ZIRGEN"
 bazel build //zirgen/circuit/predicates:gen_predicates //zirgen/circuit/keccak:predicates
 bazel test //zirgen/circuit/predicates:golden_hashes_test
 bazel test //zirgen/circuit/recursion/test:test --test_filter=RECURSION.LezPowTranscript
 cd "$RISC0"
-cargo xtask pack-zkrs "$ZIRGEN/bazel-bin/zirgen/circuit/predicates"
-for h in 14 15 16 17 18; do
-    zkr="keccak_lift_${h}.zkr"
-    xz --threads=1 --check=crc64 --delta=dist=92 --lzma2=preset=3 --stdout \
-        "$ZIRGEN/bazel-bin/zirgen/circuit/keccak/$zkr" > "risc0/circuit/keccak/src/prove/$zkr.xz"
-done
+cargo xtask pack-zkrs "$ZIRGEN/bazel-bin/zirgen/circuit/predicates" \
+    --keccak-dir "$ZIRGEN/bazel-bin/zirgen/circuit/keccak"
 cargo xtask bootstrap
 ```
 
