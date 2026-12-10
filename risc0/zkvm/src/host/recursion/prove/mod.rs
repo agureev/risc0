@@ -603,7 +603,7 @@ impl Prover {
     /// then used as the input to all other recursion programs (e.g. join, resolve, and
     /// identity_p254).
     pub fn new_lift(segment: &SegmentReceipt, opts: ProverOpts) -> Result<Self> {
-        Self::new_lift_inner(segment, opts, false)
+        Self::new_lift_inner(segment, opts, zkr::lift)
     }
 
     /// Create a prover job for the lift program that produces a work claim receipt.
@@ -611,12 +611,16 @@ impl Prover {
     /// Similar to [`Self::new_lift`], but produces a work claim receipt that tracks
     /// verifiable work by computing the work value from the segment proof.
     pub fn new_lift_povw(segment: &SegmentReceipt, opts: ProverOpts) -> Result<Self> {
-        Self::new_lift_inner(segment, opts, true)
+        Self::new_lift_inner(segment, opts, zkr::lift_povw)
     }
 
-    /// Instantiate a lift program, with the option of PoVW or not. Note that these programs
-    /// produce different output but have the same inputs and so share the same logic here.
-    fn new_lift_inner(segment: &SegmentReceipt, opts: ProverOpts, povw: bool) -> Result<Self> {
+    /// Instantiate a lift program, chosen by the segment's po2. Note that these programs produce
+    /// different output but have the same leading inputs and so share the same logic here.
+    fn new_lift_inner(
+        segment: &SegmentReceipt,
+        opts: ProverOpts,
+        program: impl FnOnce(usize, &str) -> Result<(Program, Digest)>,
+    ) -> Result<Self> {
         ensure_poseidon2!(segment);
 
         let inner_hash_suite = hash_suite_from_name(&segment.hashfn)
@@ -640,10 +644,7 @@ impl Prover {
         let po2 = *iop.read_u32s(1)?.first().unwrap() as usize;
 
         // Instantiate the prover with the lift recursion program and its control ID.
-        let (program, control_id) = match povw {
-            false => zkr::lift(po2, &opts.hashfn)?,
-            true => zkr::lift_povw(po2, &opts.hashfn)?,
-        };
+        let (program, control_id) = program(po2, &opts.hashfn)?;
         let mut prover = Prover::new(program, control_id, opts);
 
         prover.add_input_digest(&merkle_root, DigestKind::Poseidon2);
@@ -762,11 +763,28 @@ impl Prover {
     where
         Claim: risc0_binfmt::Digestible + Debug,
     {
-        ensure_poseidon2!(cond);
         ensure_poseidon2!(assum);
 
         // Load the resolve predicate as a Program and construct the prover.
-        let (program, control_id) = zkr::resolve(&opts.hashfn)?;
+        let program = zkr::resolve(&opts.hashfn)?;
+        Self::new_resolve_inner(cond, &assum.claim, program, opts, |prover, head| {
+            prover.add_assumption_receipt(head, assum, cond.control_root()?)
+        })
+    }
+
+    /// Instantiate a program that resolves the head assumption of a conditional receipt, given
+    /// how to add the proof of that assumption. The resolve programs share these inputs.
+    fn new_resolve_inner<Claim>(
+        cond: &SuccinctReceipt<ReceiptClaim>,
+        assum: &MaybePruned<Claim>,
+        (program, control_id): (Program, Digest),
+        opts: ProverOpts,
+        add_proof: impl FnOnce(&mut Self, Assumption) -> Result<()>,
+    ) -> Result<Self>
+    where
+        Claim: risc0_binfmt::Digestible + Debug,
+    {
+        ensure_poseidon2!(cond);
         let mut prover = Prover::new(program, control_id, opts);
 
         // Load the input values needed by the predicate.
@@ -775,21 +793,9 @@ impl Prover {
         prover.add_input_digest(&cond.control_root()?, DigestKind::Poseidon2);
         prover.add_succinct_rv32im_receipt(cond)?;
 
-        let (head, tail, output) = check_resolve_assumption(&cond.claim, &assum.claim)?;
-
-        // Ensure that the assumption receipt has the right control root.
-        let expected_root = match head.control_root == Digest::ZERO {
-            true => cond.control_root()?,
-            false => head.control_root,
-        };
-        ensure!(
-            expected_root == assum.control_root()?,
-            "assumption receipt control root does not match head of assumptions list"
-        );
-
-        prover.add_assumption_receipt(head, assum)?;
-        prover.add_input_digest(&tail.digest(), DigestKind::Sha256);
-        prover.add_input_digest(&output.journal.digest(), DigestKind::Sha256);
+        let (head, tail, output) = check_resolve_assumption(&cond.claim, assum)?;
+        add_proof(&mut prover, head)?;
+        prover.add_resolved_opening(&tail, &output);
         Ok(prover)
     }
 
@@ -829,20 +835,8 @@ impl Prover {
             .context("cannot resolve assumption receipt with pruned work claim")?
             .claim;
         let (head, tail, output) = check_resolve_assumption(cond_claim, &assum.claim)?;
-
-        // Ensure that the assumption receipt has the right control root.
-        let expected_root = match head.control_root == Digest::ZERO {
-            true => cond.control_root()?,
-            false => head.control_root,
-        };
-        ensure!(
-            expected_root == assum.control_root()?,
-            "assumption receipt control root does not match head of assumptions list"
-        );
-
-        prover.add_assumption_receipt(head, assum)?;
-        prover.add_input_digest(&tail.digest(), DigestKind::Sha256);
-        prover.add_input_digest(&output.journal.digest(), DigestKind::Sha256);
+        prover.add_assumption_receipt(head, assum, cond.control_root()?)?;
+        prover.add_resolved_opening(&tail, &output);
         Ok(prover)
     }
 
@@ -851,9 +845,17 @@ impl Prover {
     /// The primary use for this program is to transform the receipt itself, e.g. using a different
     /// hash function for FRI. See [identity_p254] for more information.
     pub fn new_identity(a: &SuccinctReceipt<ReceiptClaim>, opts: ProverOpts) -> Result<Self> {
-        ensure_poseidon2!(a);
+        let program = zkr::identity(&opts.hashfn)?;
+        Self::new_identity_inner(a, program, opts)
+    }
 
-        let (program, control_id) = zkr::identity(&opts.hashfn)?;
+    /// Instantiate an identity program over a recursion receipt.
+    fn new_identity_inner(
+        a: &SuccinctReceipt<ReceiptClaim>,
+        (program, control_id): (Program, Digest),
+        opts: ProverOpts,
+    ) -> Result<Self> {
+        ensure_poseidon2!(a);
         let mut prover = Prover::new(program, control_id, opts);
 
         prover.add_input_digest(&a.control_root()?, DigestKind::Poseidon2);
@@ -889,6 +891,12 @@ impl Prover {
         self.prover.add_input_digest(digest, kind)
     }
 
+    /// Add the opening of a resolved claim: the tail of its assumptions and its journal.
+    fn add_resolved_opening(&mut self, tail: &Assumptions, output: &Output) {
+        self.add_input_digest(&tail.digest(), DigestKind::Sha256);
+        self.add_input_digest(&output.journal.digest(), DigestKind::Sha256);
+    }
+
     /// Add a recursion seal (i.e. STARK proof) to input tape of the recursion program.
     pub fn add_seal(
         &mut self,
@@ -914,7 +922,17 @@ impl Prover {
         &mut self,
         assumption: Assumption,
         receipt: &SuccinctReceipt<Claim>,
+        cond_root: Digest,
     ) -> Result<()> {
+        // Ensure that the assumption receipt has the right control root.
+        let expected_root = match assumption.control_root == Digest::ZERO {
+            true => cond_root,
+            false => assumption.control_root,
+        };
+        ensure!(
+            expected_root == receipt.control_root()?,
+            "assumption receipt control root does not match head of assumptions list"
+        );
         self.add_seal(
             &receipt.seal,
             &receipt.control_id,
